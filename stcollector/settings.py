@@ -77,6 +77,13 @@ class NetmonSettings:
     runtime_file: str = "/run/stcollector-netmon/current.json"
 
 
+@dataclass(frozen=True)
+class PlantSettings:
+    """[plants] 식물 탭. 위도·경도는 일출·일몰 계산에만 쓴다. 없으면 KST 6~18시를 낮으로 본다."""
+    latitude: float | None = None
+    longitude: float | None = None
+
+
 def netmon_db_path(db_path: str | os.PathLike) -> Path:
     """인터넷 사용량 DB. 수집 DB, sysmon.db 와 파일을 나눈다."""
     return Path(db_path).parent / "netmon" / "netmon.db"
@@ -196,3 +203,14 @@ def load_netmon_settings(path: str | os.PathLike) -> NetmonSettings:
         minute_retention_days=integer("minute_retention_days", 2), max_mbps=integer("max_mbps", 1),
         runtime_file=str(raw.get("runtime_file", d.runtime_file)),
     )
+
+
+def load_plant_settings(path: str | os.PathLike) -> PlantSettings:
+    raw = _read(path).get("plants", {})
+    lat, lon = raw.get("latitude"), raw.get("longitude")
+    if lat is None and lon is None:
+        return PlantSettings()
+    for name, value, limit in (("latitude", lat, 90), ("longitude", lon, 180)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not -limit <= value <= limit:
+            raise ConfigError(f"plants.{name} 는 -{limit}~{limit} 사이의 숫자여야 합니다 (위도·경도는 둘 다 적거나 둘 다 비웁니다)")
+    return PlantSettings(latitude=float(lat), longitude=float(lon))

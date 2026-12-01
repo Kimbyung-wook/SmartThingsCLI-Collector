@@ -65,8 +65,9 @@
 
   // ---- 공용 조각 ------------------------------------------------------------------
   const S = { tab: 'summary', metric: 'temperature', period: '24h', room: 'all', luxRoom: null, luxScope: 'all', luxPeriod: 'month',
-    occRoom: null, occPeriod: 'month', plugPeriod: 'month', sysPeriod: '24h', airPeriod: '24h', netPeriod: '24h' };
-  const TABS = [['summary', '요약'], ['trend', '추세'], ['air', '공기질'], ['lux', '조도 분포'], ['occ', '재실'], ['plug', '플러그'], ['net', '인터넷'], ['status', '상태']];
+    occRoom: null, occPeriod: 'month', plugPeriod: 'month', sysPeriod: '24h', airPeriod: '24h', netPeriod: '24h',
+    plant: null, plantDays: '30', plantEdit: null };
+  const TABS = [['summary', '요약'], ['trend', '추세'], ['air', '공기질'], ['lux', '조도 분포'], ['plant', '식물'], ['occ', '재실'], ['plug', '플러그'], ['net', '인터넷'], ['status', '상태']];
   const METRICS = [['temperature', '온도'], ['humidity', '습도'], ['illuminance', '조도'], ['dewpoint', '이슬점']];
   const PERIODS = [['24h', '24시간 · 시간별'], ['month', '1개월 · 일별'], ['year', '1년 · 주별']];
   let meta = null;
@@ -656,6 +657,160 @@
     return out;
   }
 
+  // ---- 식물 (하루 광량 DLI) ----------------------------------------------------------
+  const VERDICT = { ok: ['충분', 'on'], low: ['부족', 'warn'], high: ['과다', 'bad'] };
+  const TARGET_SOURCE = { estimated: '추정값', reference: '참고 자료 값', user: '직접 입력' };
+  const DAY_COLOR = 'var(--hrange)', NIGHT_COLOR = 'var(--s1)';
+  const molText = v => (v == null ? '—' : fmt(v, v < 10 ? 1 : 0) + ' mol');
+  const pct = v => (v == null ? '—' : fmt(v * 100) + '%');
+  const targetText = p => fmt(p.target_low, 1) + '~' + fmt(p.target_high, 1) + ' mol';
+  /* 식물 설정 저장·삭제. 같은 출처 fetch 라서 브라우저가 Origin 을 붙인다 (서버가 확인) */
+  async function post(path, body) {
+    const res = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (res.status === 401) { location.href = '/login'; throw new Error('login'); }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* 본문 없음 */ }
+    if (!res.ok) throw new Error((data && data.error) || '저장하지 못했습니다 (HTTP ' + res.status + ')');
+    return data;
+  }
+  function plantLine(p) {
+    const lamp = (p.watts ? ` ${fmt(p.watts, p.watts % 1 ? 1 : 0)}W` : '') + (p.lamp_count ? ` × ${p.lamp_count}` : '');
+    return `${p.preset_label}${p.stage_label ? ' · ' + p.stage_label : ''} · 목표 ${targetText(p)} (${TARGET_SOURCE[p.target_source]}) · `
+      + `센서 ${p.sensor_name || '없음'} · ${p.light_label}${lamp}`;
+  }
+  async function vPlant() {
+    const info = await api('/api/plants');
+    if (S.plantEdit != null) return plantForm(info);
+    const add = h('button', { type: 'button', class: 'ghost', text: '식물 추가', disabled: info.plants.length >= info.max_plants ? '' : null,
+      onclick: () => { S.plantEdit = 'new'; render(); } });
+    if (!info.plants.length) {
+      return [empty('등록한 식물 없음', '식물을 추가하면 고른 조도 센서로 하루 광량(DLI)을 계산해 목표와 비교합니다'), h('div', { class: 'controls' }, add)];
+    }
+    if (!info.plants.some(x => x.id === S.plant)) S.plant = info.plants[0].id;
+    const p = info.plants.find(x => x.id === S.plant);
+    const d = await api('/api/plant-dli', { id: p.id, days: S.plantDays });
+    const controls = h('div', { class: 'controls' },
+      info.plants.length > 1 ? seg('plant', info.plants.map(x => [x.id, x.name]), '식물') : null,
+      seg('plantDays', [['14', '14일'], ['30', '30일'], ['90', '90일']], '기간'),
+      h('button', { type: 'button', class: 'ghost', text: '고치기', onclick: () => { S.plantEdit = p.id; render(); } }), add);
+    const head = h('p', { class: 'sub', text: plantLine(p) });
+    if (!p.sensor_name) return [controls, head, empty('조도 센서가 없습니다', '고치기에서 이 식물이 받는 빛을 재는 조도 센서를 고르세요')];
+    if (!d.has_data) return [controls, head, pendingNote()];
+    const t = d.today, r = d.recent, v = VERDICT[r.verdict];
+    const stats = h('div', { class: 'stats' },
+      stat('오늘 지금까지', molText(t.so_far), '데이터 ' + pct(t.coverage)),
+      stat('오늘 예상', molText(t.forecast), t.forecast == null ? '최근 7일 기록이 모자람' : '남은 시간은 최근 7일 같은 시각 평균'),
+      stat('최근 7일 평균', molText(r.avg), r.avg == null ? `온전한 날 ${r.days}일 (3일 이상 필요)` : `온전한 날 ${r.days}/${r.of}일`),
+      h('div', { class: 'stat' }, h('span', { text: '판단 (7일 평균)' }), h('b', null, v ? statusPill(v[0], v[1]) : '—'), h('small', { text: '목표 ' + targetText(p) })),
+      stat('빛의 비중 (7일)', r.day_share == null ? '—' : `낮 ${pct(r.day_share)} · 밤 ${pct(1 - r.day_share)}`, '낮은 햇빛+조명, 밤은 조명'));
+    const sun = d.sun;
+    const sunText = !sun.located ? '위도·경도가 설정되지 않아 6~18시를 낮으로 계산'
+      : sun.polar ? (sun.polar === 'day' ? '오늘은 해가 지지 않음' : '오늘은 해가 뜨지 않음')
+        : `오늘 일출 ${hm(sun.sunrise)} · 일몰 ${hm(sun.sunset)}`;
+    const bars = d.bars, last = bars.length - 1;
+    const host = chartHost();
+    later(() => Charts.stack(host, {
+      labels: bars.map(b => md(b.day)), title: i => ymd(bars[i].day) + (bars[i].today ? ' (오늘, 지금까지)' : ''),
+      parts: [{ name: '낮 (햇빛+조명)', color: DAY_COLOR, values: bars.map(b => b.day_mol) },
+        { name: '밤 (조명)', color: NIGHT_COLOR, values: bars.map(b => b.night_mol) }],
+      band: [p.target_low, p.target_high], faded: i => !bars[i].today && bars[i].coverage < d.complete_coverage,
+      ghost: { i: last, value: t.forecast, name: '오늘 예상' }, extra: i => [{ key: '데이터', value: pct(bars[i].coverage) }],
+      unit: 'mol', digits: 1,
+      aria: `${p.name} 날짜별 하루 광량 막대 차트와 목표 범위. 값은 아래 표로도 볼 수 있습니다.`,
+    }));
+    const sec = section('날짜별 하루 광량 (DLI, mol/m²/일)', sunText);
+    const judge = b => (b.today || b.coverage < d.complete_coverage ? (b.today ? '진행 중' : '데이터 부족')
+      : (VERDICT[b.total < p.target_low ? 'low' : b.total > p.target_high ? 'high' : 'ok'][0]));
+    sec.append(h('div', { class: 'legend' },
+      legendBox(DAY_COLOR, '낮 (햇빛+조명)'), legendBox(NIGHT_COLOR, '밤 (조명)'),
+      h('span', null, h('i', { class: 'tband-key' }), '목표 범위'),
+      h('span', null, h('i', { class: 'dash-key' }), '오늘 예상'),
+      h('span', { text: '흐린 막대는 데이터 ' + pct(d.complete_coverage) + ' 미만' })),
+      host,
+      tableView(() => table(['날짜', '낮', '밤', '합계', '데이터', '판단'],
+        bars.slice().reverse().map(b => [ymd(b.day), fmt(b.day_mol, 2), fmt(b.night_mol, 2), fmt(b.total, 2), pct(b.coverage), judge(b)]),
+        i => i > 0 && i < 5)));
+    const notes = h('div', { class: 'notes' },
+      h('p', { class: 'sub', text: `환산: 낮은 lux × ${d.sun_factor} (햇빛), 밤은 lux × ${d.led_factor} (${p.light_label}) → µmol/m²/s, 하루 동안 더한 값이 DLI입니다. 낮에 켠 조명도 햇빛 계수로 계산합니다.` }),
+      h('p', { class: 'sub', text: '조도 센서 위치와 잎 위치의 밝기 차이, 창유리와 방충망에 의한 감소는 따로 반영하지 않습니다. 판단은 데이터가 ' + pct(d.complete_coverage) + ' 이상인 최근 7일의 평균으로 합니다.' }));
+    return [controls, head, stats, sec, notes];
+  }
+  function plantForm(info) {
+    const editing = S.plantEdit === 'new' ? null : info.plants.find(x => x.id === S.plantEdit);
+    if (S.plantEdit !== 'new' && !editing) { S.plantEdit = null; return vPlant(); }
+    const cur = editing || { name: '', preset: 'foliage', stage: null, device_id: info.sensors[0] ? info.sensors[0].id : '',
+      light: 'led_daylight', watts: null, lamp_count: null };
+    const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { text: label }), control, hint || null);
+    const num = (value, attrs) => h('input', { type: 'number', inputmode: 'decimal', value: value == null ? '' : value, ...attrs });
+    const name = h('input', { type: 'text', maxlength: '40', value: cur.name, required: '', autocomplete: 'off' });
+    const preset = h('select', null, info.presets.map(x => h('option', { value: x.key, text: x.label, selected: x.key === cur.preset ? '' : null })));
+    const stage = h('select');
+    const low = num(editing ? editing.target_low : null, { step: '0.1', min: '0.1', max: '70', required: '' });
+    const high = num(editing ? editing.target_high : null, { step: '0.1', min: '0.1', max: '70', required: '' });
+    const note = h('small');
+    const sensor = h('select', null, h('option', { value: '', text: '선택 안 함' }),
+      info.sensors.map(x => h('option', { value: x.id, text: x.name, selected: x.id === cur.device_id ? '' : null })));
+    const light = h('select', null, info.lights.map(x => h('option', { value: x.key, selected: x.key === cur.light ? '' : null,
+      text: `${x.label} · ${x.factor}${x.estimated ? ' (추정)' : ''}` })));
+    const watts = num(cur.watts, { step: '0.1', min: '0', max: '2000' });
+    const count = num(cur.lamp_count, { step: '1', min: '0', max: '100', inputmode: 'numeric' });
+    const err = h('p', { class: 'err', role: 'alert' });
+    const stageField = field('생육 단계', stage, h('small', { text: '단계마다 필요한 빛의 양이 달라 지금 단계를 고릅니다' }));
+    const presetOf = () => info.presets.find(x => x.key === preset.value);
+    function fillStages(keep) {
+      const ps = presetOf();
+      stage.replaceChildren(...ps.stages.map(st => h('option', { value: st.key, text: st.label, selected: keep && st.key === cur.stage ? '' : null })));
+      stageField.hidden = ps.stages.length < 2;
+    }
+    function fillTarget() {
+      const st = presetOf().stages.find(x => x.key === stage.value);
+      if (st) { low.value = st.low; high.value = st.high; }
+      note.textContent = st ? (st.estimated ? '추정값입니다. 식물 상태를 보며 고쳐 쓰세요.' : '참고 자료 값입니다. 고쳐 쓸 수 있습니다.') : '목표 DLI를 직접 입력합니다.';
+    }
+    preset.addEventListener('change', () => { fillStages(false); fillTarget(); });
+    stage.addEventListener('change', fillTarget);
+    fillStages(true);
+    if (editing) note.textContent = TARGET_SOURCE[editing.target_source] + '입니다. 고쳐 쓸 수 있습니다.'; else fillTarget();
+    const value = el => (el.value === '' ? null : Number(el.value));
+    const save = h('button', { type: 'submit', class: 'primary', text: '저장' });
+    const form = h('form', { class: 'pform', novalidate: '' },
+      h('h2', { text: editing ? '식물 고치기' : '식물 추가' }),
+      field('이름', name),
+      field('종류', preset),
+      stageField,
+      h('div', { class: 'row2' }, field('목표 하한 (mol/m²/일)', low), field('목표 상한', high)), note,
+      field('조도 센서', sensor, h('small', { text: '식물이 받는 빛을 재는 센서' })),
+      field('조명 종류', light, h('small', { text: '숫자는 lux → µmol/m²/s 환산 계수. 밤 시간에 씁니다' })),
+      h('div', { class: 'row2' }, field('와트 (참고)', watts), field('개수 (참고)', count)),
+      err,
+      h('div', { class: 'actions' }, save,
+        h('button', { type: 'button', class: 'ghost', text: '취소', onclick: () => { S.plantEdit = null; render(); } }),
+        editing ? h('button', { type: 'button', class: 'ghost danger', text: '삭제', onclick: async () => {
+          if (!confirm(`'${editing.name}'을(를) 삭제할까요?`)) return;
+          try { await post('/api/plants/delete', { id: editing.id }); S.plantEdit = null; S.plant = null; render(); }
+          catch (e) { if (e.message !== 'login') err.textContent = e.message; }
+        } }) : null));
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      err.textContent = '';
+      const body = { name: name.value, preset: preset.value, stage: presetOf().stages.length ? stage.value : null,
+        target_low: value(low), target_high: value(high), device_id: sensor.value || null, light: light.value,
+        watts: value(watts), lamp_count: value(count) };
+      if (editing) body.id = editing.id;
+      save.disabled = true;
+      try {
+        const res = await post('/api/plants/save', body);
+        S.plantEdit = null; S.plant = res.plant.id;
+        render();
+      } catch (ex) {
+        if (ex.message !== 'login') err.textContent = ex.message;
+        save.disabled = false;
+      }
+    });
+    later(() => name.focus());
+    return [form];
+  }
+
   // load 는 저장된 값 그대로 받고, 화면에서만 코어 수로 나눈 % 로 보여 준다 (100% 를 넘을 수 있다)
   let cores = 1;
   const loadToPct = v => (v == null ? null : v * 100 / cores);
@@ -792,7 +947,7 @@
   }
 
   // ---- 틀 -------------------------------------------------------------------------
-  const VIEWS = { summary: vSummary, trend: vTrend, air: vAir, lux: vLux, occ: vOcc, plug: vPlug, net: vNet, status: vStatus };
+  const VIEWS = { summary: vSummary, trend: vTrend, air: vAir, lux: vLux, plant: vPlant, occ: vOcc, plug: vPlug, net: vNet, status: vStatus };
   let token = 0;
   async function render() {
     const me = ++token;

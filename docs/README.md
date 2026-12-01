@@ -10,6 +10,7 @@
 | 오류 발생 | [OPERATIONS: 장애 대응](OPERATIONS.md#장애-대응) |
 | 보드나 microSD 고장 | [MIGRATION](MIGRATION.md) |
 | 코드 동작 방식, DB 테이블, 서비스 관계, 보안 경계 | [ARCHITECTURE](ARCHITECTURE.md) |
+| 식물 탭의 DLI 계산, 환산 계수, 목표 범위 근거 | [PLANTS](PLANTS.md) |
 | 설계 이유, 앞으로의 단계 | [PLAN](../PLAN.md) |
 | 버전별 변경 내역 | [CHANGELOG](../CHANGELOG.md) |
 | 전압 부족 시험 결과, 전원 운영 설정 되돌리기 | [POWER_TEST](POWER_TEST.md) |

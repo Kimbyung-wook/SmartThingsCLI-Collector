@@ -163,6 +163,15 @@ sudo -u stcollector cat /run/stcollector-netmon/current.json
 - 빈 구간이 생기는 경우: 공유기 재시작(카운터가 0으로), 3분 넘는 읽기 공백, 읽기 실패. 그 구간은 0이 아니라 결측
 - 이 서비스가 멈추거나 오류가 나도 수집, 모니터, 웹은 영향 없음
 
+### 식물 탭
+
+- 식물은 대시보드 식물 탭에서 추가·수정·삭제. 저장 위치는 `/var/lib/stcollector/plants/plants.db`
+- 일출·일몰 계산용 좌표 (선택)
+  - 설정에 `[plants] latitude`, `longitude`를 적고 웹 재시작. 소수 둘째 자리면 충분
+  - 둘 다 비우면 KST 6~18시를 낮으로 봄. 하나만 적으면 웹이 시작하지 않음(설정 오류)
+  - 좌표는 RPi 밖으로 나가지 않음
+- 계산 방법, 계수, 목표 범위의 근거: [PLANTS](PLANTS.md)
+
 ### 설정 바꾸기
 
 ```bash

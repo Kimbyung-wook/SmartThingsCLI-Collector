@@ -20,7 +20,8 @@ from pathlib import Path
 
 from ..config import ConfigError
 from ..db import Database
-from ..settings import NetmonSettings, SysmonSettings, WebSettings, netmon_db_path, sysmon_db_path
+from ..plants import PlantError, PlantStore, plants_db_path
+from ..settings import NetmonSettings, PlantSettings, SysmonSettings, WebSettings, netmon_db_path, sysmon_db_path
 from . import api
 from .session import LoginLimiter, Sessions, valid_hash, verify_password
 
@@ -36,6 +37,7 @@ LIVE_CACHE_MS = 15_000
 PUBLIC_STATIC = {"/static/style.css", "/manifest.webmanifest"}
 # SmartThings 허브의 Edge 드라이버가 읽는 경로 (로그인 없음, 허용 주소만)
 HUB_PATH = "/hub/status"
+PLANT_WRITE_PATHS = ("/api/plants/save", "/api/plants/delete")
 
 LOGIN_MESSAGES = {  # 고정 문구만 넣는다 (요청 값을 페이지에 쓰지 않는다)
     "bad": "비밀번호가 맞지 않습니다.",
@@ -83,7 +85,8 @@ def load_static(root: Path = STATIC_DIR) -> dict[str, StaticFile]:
 class App:
     def __init__(self, db_path: Path, settings: WebSettings, clock=time.time,
                  sysmon_db: Path | None = None, sysmon_current: Path | None = None,
-                 netmon: NetmonSettings | None = None, netmon_db: Path | None = None):
+                 netmon: NetmonSettings | None = None, netmon_db: Path | None = None,
+                 plants: PlantSettings | None = None, plants_db: Path | None = None):
         if not settings.password_hash:
             raise ConfigError(
                 "대시보드 비밀번호가 설정되지 않아 웹서버를 시작하지 않습니다. "
@@ -105,6 +108,9 @@ class App:
         self.sysmon_current = Path(sysmon_current or SysmonSettings.runtime_file)
         self.netmon = netmon or NetmonSettings()
         self.netmon_db = Path(netmon_db) if netmon_db else netmon_db_path(self.db_path)
+        # 식물 설정: 웹이 쓰는 유일한 DB. 수집 DB 는 위의 읽기 전용 연결만 쓴다.
+        self.plant_settings = plants or PlantSettings()
+        self.plants = PlantStore(plants_db if plants_db else plants_db_path(self.db_path), clock=clock)
 
     def netmon_view(self) -> dict:
         """API 가 읽을 인터넷 사용량 위치. 꺼져 있으면 enabled False."""
@@ -264,6 +270,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._ip_ok():
             return
         path = urllib.parse.urlsplit(self.path).path
+        if path in PLANT_WRITE_PATHS:
+            self._plant_write(path)
+            return
         if path not in ("/login", "/logout"):
             self._text(404, "없는 주소입니다")
             return
@@ -303,6 +312,58 @@ class Handler(BaseHTTPRequestHandler):
         app.limiter.success(ip)
         self._redirect("/", {"Set-Cookie": self._cookie_header(app.sessions.create(), app.sessions.max_age)})
 
+    def _plant_write(self, path: str):
+        """식물 설정 저장·삭제. 로그인 + 같은 출처(Origin 필수) + JSON 본문만 받는다.
+
+        Origin 이 없거나 다르면 거부한다 (로그인 폼보다 엄격). JSON 본문은 다른 사이트의 폼으로 보낼 수 없고,
+        fetch 로 보내려면 CORS 사전 요청이 필요한데 이 서버는 CORS 를 허용하지 않는다.
+        """
+        if not self._authed():
+            self._json_error(401, "로그인이 필요합니다")
+            return
+        origin = self.headers.get("Origin")
+        if not origin or urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+            self._json_error(403, "다른 출처의 요청은 받지 않습니다")
+            return
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site != "same-origin":
+            self._json_error(403, "다른 출처의 요청은 받지 않습니다")
+            return
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            self._json_error(415, "JSON 으로 보내야 합니다")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._json_error(411, "Content-Length 가 필요합니다")
+            return
+        if length < 0 or length > MAX_BODY:
+            self.close_connection = True
+            self._json_error(413, "요청이 너무 깁니다")
+            return
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json_error(400, "요청 형식이 올바르지 않습니다")
+            return
+        app = self.app
+        conn = app.connect()
+        try:
+            ctx = api.Context(conn, int(app.clock() * 1000), app.db_path, plants=app.plants,
+                              plant_settings=app.plant_settings)
+            result = api.plant_write(ctx, path, data)
+        except PlantError as e:
+            self._json_error(400, str(e))
+            return
+        except sqlite3.Error:
+            log.exception("식물 설정 저장 실패")
+            self._json_error(503, "저장하지 못했습니다")
+            return
+        finally:
+            conn.close()
+        body = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        self._send(200, body, "application/json; charset=utf-8", headers={"Cache-Control": "no-store"})
+
     def _hub_status(self, head_only: bool):
         """SmartThings 허브용 읽기 전용 요약. 로그인 없이 hub_status_allow 의 주소에서만 열린다.
 
@@ -315,7 +376,8 @@ class Handler(BaseHTTPRequestHandler):
         conn = app.connect()
         try:
             ctx = api.Context(conn, int(app.clock() * 1000), app.db_path, app.sysmon_db, app.sysmon_current,
-                              air_temp_in_rooms=app.settings.air_quality_temp_in_rooms, netmon=app.netmon_view())
+                              air_temp_in_rooms=app.settings.air_quality_temp_in_rooms, netmon=app.netmon_view(),
+                              plants=app.plants, plant_settings=app.plant_settings)
             data = api.hub_status(ctx)
         except sqlite3.Error:
             log.exception("DB 조회 실패: %s", HUB_PATH)
@@ -345,9 +407,12 @@ class Handler(BaseHTTPRequestHandler):
         conn = app.connect()
         try:
             ctx = api.Context(conn, now_ms, app.db_path, app.sysmon_db, app.sysmon_current,
-                              air_temp_in_rooms=app.settings.air_quality_temp_in_rooms, netmon=app.netmon_view())
+                              air_temp_in_rooms=app.settings.air_quality_temp_in_rooms, netmon=app.netmon_view(),
+                              plants=app.plants, plant_settings=app.plant_settings)
             if live:
                 version = str(now_ms // LIVE_CACHE_MS)
+                if path.startswith("/api/plant"):
+                    version += f":{app.plants.version}"  # 식물을 고치면 바로 새로 계산
             else:
                 version = f"{ctx.meta('rollup_finished_ms')}:{now_ms // api.HOUR_MS}"
             key = f"{path}?{urllib.parse.urlencode(sorted(params.items()))}"
@@ -391,8 +456,9 @@ class Server(ThreadingHTTPServer):
 
 
 def serve(db_path: Path, settings: WebSettings, sysmon_current: str | None = None,
-          netmon: NetmonSettings | None = None) -> int:
-    app = App(db_path, settings, sysmon_current=Path(sysmon_current) if sysmon_current else None, netmon=netmon)
+          netmon: NetmonSettings | None = None, plants: PlantSettings | None = None) -> int:
+    app = App(db_path, settings, sysmon_current=Path(sysmon_current) if sysmon_current else None, netmon=netmon,
+              plants=plants)
     server = Server((settings.host, settings.port), app)
 
     def stop(*_):

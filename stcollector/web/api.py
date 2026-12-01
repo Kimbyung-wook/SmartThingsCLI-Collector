@@ -25,6 +25,8 @@ from ..rollup import (
     DAY_MS, HOUR_MS, KST_OFFSET_MS, LUX_LABELS, WEEK_MS, floor_hour, iter_segments, kst_day_start, kst_week_start,
 )
 from ..netmon import hour_rows
+from .. import plants as plantmod
+from ..rollup import Series as RollupSeries, aggregate_hours
 from ..settings import RollupSettings
 
 ROLLUP_TABLES = {"hour": "rollup_hour", "day": "rollup_day", "week": "rollup_week"}
@@ -102,12 +104,15 @@ class Series:
 
 class Context:
     def __init__(self, conn, now_ms: int, db_path: Path, sysmon_db: Path | None = None,
-                 sysmon_current: Path | None = None, air_temp_in_rooms: bool = False, netmon: dict | None = None):
+                 sysmon_current: Path | None = None, air_temp_in_rooms: bool = False, netmon: dict | None = None,
+                 plants=None, plant_settings=None):
         self.conn, self.now_ms, self.db_path = conn, now_ms, db_path
         self.sysmon_db, self.sysmon_current = sysmon_db, sysmon_current
         # 인터넷 사용량: {"enabled", "db", "current", "interval_s"} (server.App.netmon_view). 없으면 꺼진 것으로 본다
         self.netmon = netmon or {"enabled": False, "db": None, "current": None, "interval_s": 60}
         self.air_temp_in_rooms = air_temp_in_rooms
+        self.plants = plants                  # plants.PlantStore (웹 서버만 넘긴다)
+        self.plant_settings = plant_settings  # settings.PlantSettings
         self._index = None
 
     def meta(self, key: str):
@@ -1330,7 +1335,144 @@ def hub_status(ctx: Context) -> dict:
     }
 
 # 집계가 바뀌어야 결과가 바뀌는 API (rollup 완료 시각으로 캐시)
+# ---- /api/plants, /api/plant-dli: 식물 탭 ----------------------------------------------
+PLANT_DAYS = {"14": 14, "30": 30, "90": 90}
+
+
+def _sky(ctx: Context) -> plantmod.DayNight:
+    ps = ctx.plant_settings
+    return plantmod.DayNight(getattr(ps, "latitude", None), getattr(ps, "longitude", None))
+
+
+def _illum(ctx: Context, device_id: str | None) -> Series | None:
+    return next((s for s in ctx.index.get("illuminance", []) if s.device_id == device_id), None)
+
+
+def _plant_view(ctx: Context, p: dict) -> dict:
+    stage = plantmod.stage_of(p["preset"], p["stage"])
+    sensor = _illum(ctx, p["device_id"])
+    light = plantmod.LIGHT_SOURCES.get(p["light"])
+    preset_values = stage is not None and (stage[2], stage[3]) == (p["target_low"], p["target_high"])
+    return {
+        **{k: p[k] for k in ("id", "name", "preset", "stage", "target_low", "target_high", "device_id", "light",
+                             "watts", "lamp_count")},
+        "preset_label": plantmod.PRESETS[p["preset"]]["label"] if p["preset"] in plantmod.PRESETS else p["preset"],
+        "stage_label": stage[1] if stage and p["stage"] else None,
+        # 프리셋 값을 그대로 쓰면 그 값의 추정 여부, 사용자가 고친 값이면 "직접 입력"
+        "target_source": ("estimated" if stage[4] else "reference") if preset_values else "user",
+        "sensor_name": sensor.place if sensor else None,
+        "light_label": light[0] if light else p["light"],
+        "light_factor": plantmod.light_factor(p["light"]),
+    }
+
+
+def plants_info(ctx: Context, params: dict) -> dict:
+    store = ctx.plants
+    return {
+        "plants": [_plant_view(ctx, p) for p in (store.list() if store else [])],
+        "presets": [{"key": k, "label": v["label"], "stages": [
+            {"key": st[0], "label": st[1], "low": st[2], "high": st[3], "estimated": st[4]} for st in v["stages"]]}
+            for k, v in plantmod.PRESETS.items()],
+        "lights": [{"key": k, "label": v[0], "factor": v[1], "estimated": v[2]} for k, v in plantmod.LIGHT_SOURCES.items()],
+        "sun_factor": plantmod.SUN_FACTOR,
+        "sensors": [{"id": s.device_id, "name": s.place} for s in ctx.index.get("illuminance", [])],
+        "located": _sky(ctx).located,
+        "max_plants": plantmod.MAX_PLANTS,
+    }
+
+
+def _plant_hours(ctx: Context, s: Series, start: int) -> dict[int, tuple[float, int, int]]:
+    """[start, 지금) 의 시간별 (평균 lux, 데이터 ms, 길이 ms). 집계된 시간은 rollup_hour, 그 뒤는 원본."""
+    now = ctx.now_ms
+    closed = ctx.closed_until
+    live_from = max(start, closed if closed is not None else floor_hour(now) - 2 * DAY_MS)
+    hours: dict[int, tuple[float, int, int]] = {}
+    for b, avg, cov in ctx.conn.execute(
+        "SELECT bucket_start, avg, coverage FROM rollup_hour WHERE device_id=? AND attribute='illuminance' "
+        "AND bucket_start>=? AND bucket_start<?", (s.device_id, start, live_from),
+    ):
+        hours[b] = (avg, int(round(cov * HOUR_MS)), HOUR_MS)
+    if live_from < now:
+        hold = RollupSettings().hold_ms("illuminance")
+        segs = iter_segments(ctx.conn, RollupSeries(*s.key), live_from, now, hold)
+        for h, b in aggregate_hours(segs).items():
+            if b[0] > 0:
+                hours[h] = (b[1] / b[0], b[0], min(HOUR_MS, now - h))
+    return hours
+
+
+def plant_dli(ctx: Context, params: dict) -> dict:
+    raw = params.get("id", "")
+    if not raw.isdigit() or len(raw) > 9:
+        raise BadRequest("id 값이 올바르지 않습니다")
+    days_n = PLANT_DAYS[_choice(params, "days", PLANT_DAYS, "30")]
+    p = ctx.plants.get(int(raw)) if ctx.plants else None
+    if p is None:
+        raise BadRequest("없는 식물입니다")
+    view = _plant_view(ctx, p)
+    sky = _sky(ctx)
+    s = _illum(ctx, p["device_id"])
+    now = ctx.now_ms
+    today = kst_day_start(now)
+    window = sky.window(today)
+    sun = {"located": sky.located, "polar": window if isinstance(window, str) else None,
+           "sunrise": None if isinstance(window, str) else window[0],
+           "sunset": None if isinstance(window, str) else window[1]}
+    out = {"plant": view, "days": days_n, "sun": sun, "has_data": False, "sun_factor": plantmod.SUN_FACTOR}
+    if s is None:
+        return out
+    first = today - (days_n - 1) * DAY_MS
+    since = min(first, today - plantmod.AVERAGE_DAYS * DAY_MS)
+    hours = _plant_hours(ctx, s, since)
+    led = plantmod.light_factor(p["light"])
+    all_days = list(range(since, today + DAY_MS, DAY_MS))
+    dli = plantmod.daily_dli(hours, all_days, sky, led)
+    td = dli[today]
+    profile = plantmod.hour_profile(hours, today - plantmod.AVERAGE_DAYS * DAY_MS, today, sky, led)
+    fc = plantmod.forecast(td, now, profile)
+    recent = [dli[d] for d in range(today - plantmod.AVERAGE_DAYS * DAY_MS, today, DAY_MS)]
+    complete = [x for x in recent if x.coverage >= plantmod.COMPLETE_COVERAGE]
+    avg7 = sum(x.total for x in complete) / len(complete) if len(complete) >= 3 else None
+    day7 = sum(x.day_mol for x in complete)
+    night7 = sum(x.night_mol for x in complete)
+    oldest = ctx.conn.execute("SELECT MIN(bucket_start) FROM rollup_hour WHERE device_id=? AND attribute='illuminance'",
+                              (s.device_id,)).fetchone()[0]
+    elapsed = max(1, now - today)
+    shown = [dli[d] for d in range(first, today + DAY_MS, DAY_MS)]
+    out.update({
+        "has_data": any(x.covered_ms for x in shown) or bool(td.covered_ms),
+        "led_factor": led,
+        "oldest_ms": oldest,
+        "complete_coverage": plantmod.COMPLETE_COVERAGE,
+        "bars": [{"day": x.day, "day_mol": _r(x.day_mol, 3), "night_mol": _r(x.night_mol, 3), "total": _r(x.total, 3),
+                  "coverage": _r(min(1.0, x.coverage), 3), "today": x.day == today} for x in shown],
+        "today": {"so_far": _r(td.total, 3), "day_mol": _r(td.day_mol, 3), "night_mol": _r(td.night_mol, 3),
+                  "coverage": _r(min(1.0, td.covered_ms / elapsed), 3), "forecast": _r(fc, 3)},
+        "recent": {"days": len(complete), "of": plantmod.AVERAGE_DAYS, "avg": _r(avg7, 3),
+                   "day_share": _r(day7 / (day7 + night7), 3) if day7 + night7 > 0 else None,
+                   "verdict": plantmod.verdict(avg7, p["target_low"], p["target_high"])},
+    })
+    return out
+
+
+def plant_write(ctx: Context, path: str, data) -> dict:
+    """식물 저장·삭제 (POST). 검사는 plants.validate, 쓰기는 PlantStore 만 한다."""
+    store = ctx.plants
+    if not isinstance(data, dict):
+        raise plantmod.PlantError("요청 형식이 올바르지 않습니다")
+    raw_id = data.get("id")
+    if raw_id is not None and (isinstance(raw_id, bool) or not isinstance(raw_id, int) or not 0 < raw_id < 10**9):
+        raise plantmod.PlantError("id 값이 올바르지 않습니다")
+    if path.endswith("/delete"):
+        if raw_id is None or not store.delete(raw_id):
+            raise plantmod.PlantError("없는 식물입니다")
+        return {"ok": True}
+    values = plantmod.validate(data, {s.device_id for s in ctx.index.get("illuminance", [])})
+    saved = store.save(values, raw_id)
+    return {"ok": True, "plant": _plant_view(ctx, saved)}
+
+
 ROLLUP_ROUTES = {"/api/series": series, "/api/lux-dist": lux_dist, "/api/occupancy": occupancy, "/api/plugs": plugs}
 # 현재값을 포함하는 API (짧게만 캐시)
 LIVE_ROUTES = {"/api/summary": summary, "/api/status": status, "/api/meta": meta, "/api/system": system, "/api/air": air,
-               "/api/network": network}
+               "/api/network": network, "/api/plants": plants_info, "/api/plant-dli": plant_dli}

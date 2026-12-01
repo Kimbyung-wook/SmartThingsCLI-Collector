@@ -536,6 +536,87 @@
     svg.addEventListener('blur', hide);
   }
 
+  // ---- 쌓은 막대 + 목표 띠 (식물 탭 DLI) ---------------------------------------------
+  /* o: {labels, title(i), parts:[{name, color, values}], band:[lo,hi], bandName, faded(i), ghost:{i, value, name},
+         unit, digits, aria}. faded 인 막대는 옅게, ghost 는 i번째 막대 위에 점선으로 예상치까지 */
+  function stack(host, o) { mount(host, () => drawStack(host, o)); }
+
+  function drawStack(host, o) {
+    host.replaceChildren();
+    const W = width(host), Ht = W < 520 ? 210 : 250, n = o.labels.length;
+    const total = i => o.parts.reduce((a, p) => a + (p.values[i] || 0), 0);
+    let hi = 0;
+    for (let i = 0; i < n; i++) hi = Math.max(hi, total(i));
+    if (o.band) hi = Math.max(hi, o.band[1] * 1.08);
+    if (o.ghost && o.ghost.value != null) hi = Math.max(hi, o.ghost.value);
+    const ticks = niceTicks(0, Math.max(1, hi), 4);
+    const top = ticks[ticks.length - 1], labels = ticks.map(t => fmt(t, t < 10 && t % 1 ? 1 : 0));
+    const M = { l: Math.max(26, Math.max.apply(null, labels.map(x => x.length)) * 7 + 8), r: 8, t: 10, b: 26 };
+    const iw = W - M.l - M.r, ih = Ht - M.t - M.b, step = iw / n, bw = Math.min(22, Math.max(2, step - 2));
+    const X = i => M.l + step * i + (step - bw) / 2, Y = v => M.t + ih - v / top * ih;
+    const svg = s('svg', { width: W, height: Ht, tabindex: 0, role: 'img', 'aria-label': o.aria });
+    if (o.band) {
+      const y1 = Y(o.band[1]), y0 = Y(o.band[0]);
+      const r = s('rect', { x: M.l, y: y1, width: iw, height: Math.max(1, y0 - y1), class: 'tband' }, svg);
+      r.setAttribute('aria-hidden', 'true');
+      [y0, y1].forEach(y => s('line', { x1: M.l, x2: W - M.r, y1: y, y2: y, class: 'tband-edge' }, svg));
+    }
+    ticks.forEach((t, i) => {
+      const y = Y(t).toFixed(1);
+      const l = s('line', { x1: M.l, x2: W - M.r, y1: y, y2: y }, svg);
+      l.style.stroke = i ? 'var(--grid)' : 'var(--axis)';
+      txt(svg, M.l - 6, +y + 4, labels[i], 'tick', 'end');
+    });
+    const every = Math.max(1, Math.ceil(n / Math.max(3, Math.floor(iw / 46))));
+    for (let i = n - 1; i >= 0; i -= every) txt(svg, X(i) + bw / 2, Ht - 8, o.labels[i], 'tick', i === n - 1 ? 'end' : 'middle');
+    const groups = [];
+    for (let i = 0; i < n; i++) {
+      const g = s('g', { opacity: o.faded && o.faded(i) ? 0.38 : 1 }, svg);
+      let base = 0;
+      o.parts.forEach(p => {
+        const v = p.values[i] || 0;
+        if (v <= 0) return;
+        const y = Y(base + v), h = Y(base) - y;
+        const r = s('rect', { x: X(i), y, width: bw, height: Math.max(0.5, h) }, g);
+        r.style.fill = p.color;
+        base += v;
+      });
+      groups.push(g);
+    }
+    if (o.ghost && o.ghost.value != null) {
+      const i = o.ghost.i, have = total(i);
+      if (o.ghost.value > have) {
+        const y = Y(o.ghost.value);
+        s('rect', { x: X(i) + 0.5, y, width: bw - 1, height: Math.max(1, Y(have) - y), class: 'ghostbar' }, svg);
+      }
+    }
+    host.appendChild(svg);
+    const t = tipFor(host);
+    let cur = -1;
+    const hide = () => { if (cur >= 0) groups[cur].classList.remove('hl'); cur = -1; t.hidden = true; active.delete(ctl); };
+    const ctl = { host, hide };
+    const show = i => {
+      if (cur >= 0) groups[cur].classList.remove('hl');
+      cur = i; active.add(ctl);
+      groups[i].classList.add('hl');
+      const rows = o.parts.map(p => ({ key: p.name, value: fmt(p.values[i], o.digits) + ' ' + o.unit, color: p.color }));
+      rows.push({ key: '합계', value: fmt(total(i), o.digits) + ' ' + o.unit });
+      if (o.ghost && o.ghost.i === i && o.ghost.value != null) rows.push({ key: o.ghost.name, value: fmt(o.ghost.value, o.digits) + ' ' + o.unit });
+      if (o.extra) o.extra(i).forEach(r => rows.push(r));
+      fillTip(t, o.title(i), rows);
+      placeTip(host, t, X(i) + bw / 2, Y(Math.max(total(i), o.ghost && o.ghost.i === i ? o.ghost.value || 0 : 0)));
+    };
+    const idx = e => clamp(Math.floor((e.clientX - svg.getBoundingClientRect().left - M.l) / step), 0, n - 1);
+    svg.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || e.buttons) show(idx(e)); });
+    svg.addEventListener('pointerdown', e => show(idx(e)));
+    svg.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') hide(); });
+    svg.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft') { show(Math.max(0, (cur < 0 ? n : cur) - 1)); e.preventDefault(); }
+      else if (e.key === 'ArrowRight') { show(Math.min(n - 1, cur + 1)); e.preventDefault(); }
+    });
+    svg.addEventListener('blur', hide);
+  }
+
   // ---- 히트맵 -------------------------------------------------------------------
   let ramps = null;
   function hexRgb(h) { h = h.trim().replace('#', ''); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
@@ -602,5 +683,5 @@
     svg.addEventListener('blur', hide);
   }
 
-  window.Charts = { line, pan, bars, heat, rampColor, resetTheme, color, fmt };
+  window.Charts = { line, pan, bars, stack, heat, rampColor, resetTheme, color, fmt };
 })();

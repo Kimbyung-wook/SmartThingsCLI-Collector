@@ -10,6 +10,7 @@
 DB 옆 sysmon/ 폴더에 시스템 모니터의 가짜 기록(sysmon.db, current.json)도 만든다.
 DB 옆 netmon/ 폴더에 공유기 인터넷 송수신량의 가짜 기록(netmon.db, current.json)도 만든다.
 32비트 카운터가 도는 것과 공유기 재부팅(0으로 돌아감)을 넣어 실제 모니터 계산을 거친다.
+DB 옆 plants/ 폴더에 식물 탭 예시(plants.db, 예시 식물 2개)도 만든다.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from stcollector.db import Database  # noqa: E402
 from stcollector.netmon import COUNTER_MOD, NetMonitor, NetStore, Reading  # noqa: E402
 from stcollector.netmon import write_runtime as write_net_runtime  # noqa: E402
+from stcollector.plants import PlantStore, plants_db_path, validate  # noqa: E402
 from stcollector.settings import NetmonSettings, netmon_db_path, sysmon_db_path  # noqa: E402
 from stcollector.sysmon import Sample, SysmonStore, write_runtime  # noqa: E402
 
@@ -419,6 +421,24 @@ def generate_netmon(db_path: Path, days: int, seed: int, now_ms: int) -> int:
     return total
 
 
+def generate_plants(db_path: Path) -> int:
+    """식물 탭 예시. 실제 식물·조명 값이 아니라 화면 확인용이다."""
+    path = plants_db_path(db_path)
+    if path.exists():
+        path.unlink()
+    store = PlantStore(path)
+    lux = {device_id("luxx", i) for i in range(4)}
+    examples = [
+        {"name": "예시 관엽식물", "preset": "foliage", "stage": "all", "target_low": 4.0, "target_high": 10.0,
+         "device_id": device_id("luxx", 0), "light": "led_neutral", "watts": 18, "lamp_count": 2},
+        {"name": "예시 허브", "preset": "herb", "stage": "all", "target_low": 12.0, "target_high": 25.0,
+         "device_id": device_id("luxx", 1), "light": "led_full", "watts": None, "lamp_count": None},
+    ]
+    for item in examples:
+        store.save(validate(item, lux))
+    return len(examples)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--db", required=True)
@@ -437,6 +457,7 @@ def main() -> int:
     db.close()
     generate_sysmon(path, args.seed, now_ms, days=args.days)
     generate_netmon(path, args.days, args.seed, now_ms)
+    generate_plants(path)
     print(f"측정값 {n:,}건 생성, {time.time() - begin:.1f}초, 파일 {path.stat().st_size / 1e6:.1f} MB")
     return 0
 

@@ -185,3 +185,25 @@ details .scroll{max-height:260px;overflow:auto}
 .settings-foot .primary{font-size:13px;padding:8px 16px;min-height:36px;margin-top:0}
 .gapkey{margin-top:4px}
 .dash-key{display:inline-block;width:14px;height:0;border-top:1px dashed var(--ink2);opacity:.8}
+
+/* 식물 탭 */
+.tband{fill:var(--good);fill-opacity:.12}
+.tband-edge{stroke:var(--good);stroke-opacity:.7;stroke-dasharray:4 3}
+.tband-key{display:inline-block;width:12px;height:8px;background:color-mix(in srgb,var(--good) 18%,transparent);border-top:1px dashed var(--good);border-bottom:1px dashed var(--good)}
+.ghostbar{fill:none;stroke:var(--ink2);stroke-dasharray:3 2}
+g.hl rect{fill-opacity:.7}
+.notes{display:grid;gap:4px}
+.pform{display:grid;gap:12px;max-width:520px}
+.pform h2{margin:0;font-size:18px;font-weight:600}
+.field{display:grid;gap:4px}
+.field[hidden]{display:none}
+.field>span{font-size:13px;color:var(--ink2)}
+.pform small{font-size:12px;line-height:16px;color:var(--muted)}
+.pform input,.pform select{font:inherit;font-size:16px;min-height:40px;padding:6px 10px;border:1px solid var(--axis);border-radius:8px;background:var(--bg);color:var(--ink);width:100%;min-width:0}
+.pform select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pform .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pform .actions .primary{margin-top:0;padding:8px 20px}
+.pform .err{margin:0;color:var(--crit);font-size:13px}
+.pform .err:empty{display:none}
+.ghost.danger{color:var(--crit)}

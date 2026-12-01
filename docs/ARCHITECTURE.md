@@ -250,6 +250,7 @@ flowchart LR
   - `ThreadingHTTPServer` 기반
   - 정적 파일은 시작할 때 메모리에 적재, 요청 경로는 그 표에서만 조회
   - 시작 때 스키마 적용 후 요청마다 읽기 전용(`mode=ro`) DB 연결 사용
+  - 쓰는 곳은 식물 설정 `plants/plants.db` 하나뿐 (`plants.PlantStore`). 수집 DB에는 쓰지 않음
 - `api.py`
   - JSON API
   - 차트는 집계 테이블에서만 조회
@@ -258,6 +259,8 @@ flowchart LR
   - `/api/air`: 공기질 탭의 틀. 데이터가 있는 항목(단위별), 데이터가 없는 자리(`reserved`), 방별 현재값·등급. 차트는 `/api/series`로 받음
   - `/api/series`: 공기질 항목도 받고 계열마다 단위와 자릿수를 실음
   - `/api/network`: 인터넷 탭. `netmon.db`와 현재값 파일만 읽음 ([인터넷 사용량](#인터넷-사용량-netmonpy))
+  - `/api/plants`, `/api/plant-dli`: 식물 탭. 식물 목록·프리셋·계수, 식물 하나의 일별 DLI. 계산 방법은 [PLANTS](PLANTS.md)
+  - `POST /api/plants/save`, `POST /api/plants/delete`: 식물 설정 쓰기. 로그인, `Origin` 필수, JSON만 ([PLANTS: 쓰기 API의 보호](PLANTS.md#쓰기-api의-보호))
 - `session.py`
   - scrypt 비밀번호 검증과 서명된 세션 쿠키
   - 세션 키는 비밀번호 해시에서 유도해 재시작해도 유지
@@ -268,7 +271,7 @@ flowchart LR
 
 ### 화면
 
-- 탭: 요약, 추세, 공기질, 조도 분포, 재실, 플러그, 인터넷, 상태. 스마트폰 폭에 들어가게 맞춤
+- 탭: 요약, 추세, 공기질, 조도 분포, 식물, 재실, 플러그, 인터넷, 상태. 스마트폰 폭에 들어가게 맞추고, 아주 좁으면 탭 줄만 옆으로 밂
 - 요약 탭: 방별 현재값 띠(온도 크게, 습도·조도·재실), 최근 24시간 온도 큰 차트 1개, 습도·조도 작은 차트 2개, 방별 상태 표
   - 공기질 데이터가 있는 방만 띠에 PM2.5·CO2 현재값을 더함. 기기가 등급을 주면 괄호 안에 표시
 - 공기질 탭
@@ -292,6 +295,10 @@ flowchart LR
   - 차트: 받은·보낸 양(GB), 속도(평균 Mbps 선, 1분 최대까지 띠). 표 보기
   - 과거 보기: 차트를 옆으로 끌거나 이전·다음·최신 버튼. 두 차트가 함께 움직임
   - 꺼져 있거나(`enabled = false`) 기록이 없으면 안내만 표시
+- 식물 탭
+  - 식물 고르기, 기간 14·30·90일, 식물 추가·고치기(이름, 종류, 생육 단계, 목표 범위, 조도 센서, 조명 종류, 참고용 와트·개수)
+  - 현재값: 오늘 지금까지와 예상치, 최근 7일 평균과 판정(충분·부족·과다), 낮(햇빛)·밤(조명) 비율, 오늘 일출·일몰
+  - 차트: 일별 DLI 막대(낮·밤 쌓기), 목표 범위 띠, 데이터가 80% 미만인 날은 흐리게, 오늘 예상치는 점선. 표 보기
 - 상태 탭
   - 기간: 1시간(1분별), 24시간(5분별, 14일보다 전은 1시간 평균)
   - RPi 현재값: CPU 온도, CPU 클럭, CPU Load(1분, %), 여유 메모리, 디스크 여유, 가동 시간
@@ -305,6 +312,7 @@ flowchart LR
 |---|---|
 | `/api/series`, `/api/lux-dist`, `/api/occupancy`, `/api/plugs` | 집계 완료 시각과 현재 시 |
 | `/api/summary`, `/api/status`, `/api/meta`, `/api/system`, `/api/air`, `/api/network` | 15초 |
+| `/api/plants`, `/api/plant-dli` | 15초. 식물 설정을 쓰면 바로 무효 |
 
 ### 화면 상단 경고
 
@@ -362,6 +370,7 @@ flowchart LR
 - 시각: 모두 UTC epoch 밀리초로 저장, 화면에서만 KST로 변환
 - 저널 방식: WAL
 - 웹: 시작 때 스키마 적용을 제외하면 읽기만 수행
+- 식물 설정은 별도 파일 `plants/plants.db`의 `plants` 테이블. 웹만 씀 ([PLANTS](PLANTS.md#식물-설정-저장))
 
 | 테이블 | 역할 | 쓰는 쪽 |
 |---|---|---|
@@ -414,7 +423,7 @@ flowchart TB
 - 중복 실행 방지: 수집기, 집계, 모니터, 인터넷 사용량이 각각 잠금 파일(`sensors.db.lock`, `sensors.db.rollup.lock`, `sysmon/sysmon.db.lock`, `netmon/netmon.db.lock`) 사용
 - 실행 계정: 수집, 웹, 집계, 모니터, 인터넷 사용량 모두 `stcollector`
 - 공통 보안 옵션: `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true` 등
-- 쓰기 가능 위치: `StateDirectory`인 `/var/lib/stcollector`만. 모니터는 `/var/lib/stcollector/sysmon`과 `/run/stcollector-sysmon`만, 인터넷 사용량은 `/var/lib/stcollector/netmon`과 `/run/stcollector-netmon`만
+- 쓰기 가능 위치: `StateDirectory`인 `/var/lib/stcollector`만. 웹은 이 안에서 코드상 `plants/`에만 씀 (유닛으로는 더 좁히지 않음). 모니터는 `/var/lib/stcollector/sysmon`과 `/run/stcollector-sysmon`만, 인터넷 사용량은 `/var/lib/stcollector/netmon`과 `/run/stcollector-netmon`만
 
 ## 파일 위치
 
@@ -433,6 +442,7 @@ flowchart TB
 | `/run/stcollector-sysmon/current.json` | RPi 상태 현재값 (tmpfs) | stcollector, 폴더 700 |
 | `/var/lib/stcollector/netmon/netmon.db` | 인터넷 송수신 1분 기록과 시간별 합 | stcollector, 폴더 700 |
 | `/run/stcollector-netmon/current.json` | 인터넷 사용량 현재값 (tmpfs) | stcollector, 폴더 700 |
+| `/var/lib/stcollector/plants/plants.db` | 식물 설정 (대시보드에서 입력) | stcollector, 폴더 700 |
 
 ## 보안 경계
 
@@ -478,6 +488,7 @@ flowchart LR
 | 인터넷 → RPi | 포트포워딩 없음, 웹훅 없음, `ufw` 기본 거부 | 운영 설정에 의존, 코드가 강제하지 않음 |
 | 집 안 네트워크 → 대시보드 | `ufw`, 앱의 `allowed_networks`, 웹 서비스의 `IPAddressAllow`, 비밀번호 | HTTP라서 비밀번호와 쿠키가 집 안 네트워크에서 암호화되지 않음. 쿠키에 `Secure` 적용 불가 |
 | SmartThings 허브 → `/hub/status` | `hub_status_allow`에 적은 IP만, 읽기 전용 GET, 이름·오류 문구·비밀값 없는 요약 | 로그인 없음. 허브 IP를 다른 기기가 쓰면 같은 요약을 볼 수 있음 (공유기에서 허브 IP 고정) |
+| 대시보드 → 식물 설정 쓰기 | 로그인, `Origin` 필수·일치, `Sec-Fetch-Site`, JSON만, 4KB, 값 허용 목록 검사, 별도 파일 `plants.db`에만 씀 | 같은 계정이라 OS 권한으로는 웹도 `sensors.db`에 쓸 수 있음. 막는 것은 코드(읽기 전용 연결) |
 | 대시보드 로그인 | scrypt, IP별 5회 실패 시 5분 차단, `HttpOnly`·`SameSite=Lax` 쿠키, POST `Origin` 검사, 자체 출처만 허용하는 CSP | 로그인 전 접근 가능 범위는 로그인 화면, CSS, manifest, 아이콘 |
 | 수집기 → 기기 제어 | `ALLOWED_COMMANDS` 허용 목록 | 수집기 안의 제한. 자격증명 파일 유출 시 차단 불가 |
 | 인터넷 사용량 → 공유기 | `ALLOWED_ACTIONS` 읽기 액션 허용 목록, 공유기 주소만, 서비스의 `IPAddressAllow` | 공유기 UPnP는 로그인 없이 쓰기 액션도 받으므로, 막는 것은 이 코드의 허용 목록뿐 |

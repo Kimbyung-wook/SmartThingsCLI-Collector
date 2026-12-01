@@ -181,7 +181,7 @@ class ServerTests(TempDirMixin, unittest.TestCase):
     def test_all_routes_return_json(self):
         cookie = {"Cookie": self.login()}
         paths = ["/api/meta", "/api/summary", "/api/status", "/api/occupancy", "/api/occupancy?period=year",
-                 "/api/plugs", "/api/plugs?period=year"]
+                 "/api/plugs", "/api/plugs?period=year", "/api/plants"]
         paths += [f"/api/series?metric={m}&period={p}" for m in api.TREND_METRICS for p in api.TREND_PERIODS]
         paths += [f"/api/lux-dist?period={p}" for p in api.DIST_PERIODS]
         for path in paths:
