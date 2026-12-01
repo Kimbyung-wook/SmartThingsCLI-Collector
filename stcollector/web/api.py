@@ -105,14 +105,13 @@ class Series:
 class Context:
     def __init__(self, conn, now_ms: int, db_path: Path, sysmon_db: Path | None = None,
                  sysmon_current: Path | None = None, air_temp_in_rooms: bool = False, netmon: dict | None = None,
-                 plants=None, plant_settings=None):
+                 plants=None):
         self.conn, self.now_ms, self.db_path = conn, now_ms, db_path
         self.sysmon_db, self.sysmon_current = sysmon_db, sysmon_current
         # 인터넷 사용량: {"enabled", "db", "current", "interval_s"} (server.App.netmon_view). 없으면 꺼진 것으로 본다
         self.netmon = netmon or {"enabled": False, "db": None, "current": None, "interval_s": 60}
         self.air_temp_in_rooms = air_temp_in_rooms
         self.plants = plants                  # plants.PlantStore (웹 서버만 넘긴다)
-        self.plant_settings = plant_settings  # settings.PlantSettings
         self._index = None
 
     def meta(self, key: str):
@@ -1339,11 +1338,6 @@ def hub_status(ctx: Context) -> dict:
 PLANT_DAYS = {"14": 14, "30": 30, "90": 90}
 
 
-def _sky(ctx: Context) -> plantmod.DayNight:
-    ps = ctx.plant_settings
-    return plantmod.DayNight(getattr(ps, "latitude", None), getattr(ps, "longitude", None))
-
-
 def _illum(ctx: Context, device_id: str | None) -> Series | None:
     return next((s for s in ctx.index.get("illuminance", []) if s.device_id == device_id), None)
 
@@ -1351,18 +1345,21 @@ def _illum(ctx: Context, device_id: str | None) -> Series | None:
 def _plant_view(ctx: Context, p: dict) -> dict:
     stage = plantmod.stage_of(p["preset"], p["stage"])
     sensor = _illum(ctx, p["device_id"])
-    light = plantmod.LIGHT_SOURCES.get(p["light"])
+    light_key = plantmod.light_key(p["light"])
+    light = plantmod.LIGHT_SOURCES[light_key]
     preset_values = stage is not None and (stage[2], stage[3]) == (p["target_low"], p["target_high"])
     return {
-        **{k: p[k] for k in ("id", "name", "preset", "stage", "target_low", "target_high", "device_id", "light",
+        **{k: p[k] for k in ("id", "name", "preset", "stage", "target_low", "target_high", "device_id",
                              "watts", "lamp_count")},
+        "light": light_key,
         "preset_label": plantmod.PRESETS[p["preset"]]["label"] if p["preset"] in plantmod.PRESETS else p["preset"],
         "stage_label": stage[1] if stage and p["stage"] else None,
         # 프리셋 값을 그대로 쓰면 그 값의 추정 여부, 사용자가 고친 값이면 "직접 입력"
         "target_source": ("estimated" if stage[4] else "reference") if preset_values else "user",
         "sensor_name": sensor.place if sensor else None,
-        "light_label": light[0] if light else p["light"],
-        "light_factor": plantmod.light_factor(p["light"]),
+        "light_label": light[0],
+        "light_factor": light[1],
+        "light_estimated": light[2],
     }
 
 
@@ -1374,9 +1371,7 @@ def plants_info(ctx: Context, params: dict) -> dict:
             {"key": st[0], "label": st[1], "low": st[2], "high": st[3], "estimated": st[4]} for st in v["stages"]]}
             for k, v in plantmod.PRESETS.items()],
         "lights": [{"key": k, "label": v[0], "factor": v[1], "estimated": v[2]} for k, v in plantmod.LIGHT_SOURCES.items()],
-        "sun_factor": plantmod.SUN_FACTOR,
         "sensors": [{"id": s.device_id, "name": s.place} for s in ctx.index.get("illuminance", [])],
-        "located": _sky(ctx).located,
         "max_plants": plantmod.MAX_PLANTS,
     }
 
@@ -1410,46 +1405,37 @@ def plant_dli(ctx: Context, params: dict) -> dict:
     if p is None:
         raise BadRequest("없는 식물입니다")
     view = _plant_view(ctx, p)
-    sky = _sky(ctx)
     s = _illum(ctx, p["device_id"])
     now = ctx.now_ms
     today = kst_day_start(now)
-    window = sky.window(today)
-    sun = {"located": sky.located, "polar": window if isinstance(window, str) else None,
-           "sunrise": None if isinstance(window, str) else window[0],
-           "sunset": None if isinstance(window, str) else window[1]}
-    out = {"plant": view, "days": days_n, "sun": sun, "has_data": False, "sun_factor": plantmod.SUN_FACTOR}
+    out = {"plant": view, "days": days_n, "has_data": False}
     if s is None:
         return out
     first = today - (days_n - 1) * DAY_MS
     since = min(first, today - plantmod.AVERAGE_DAYS * DAY_MS)
     hours = _plant_hours(ctx, s, since)
-    led = plantmod.light_factor(p["light"])
+    factor = plantmod.light_factor(p["light"])
     all_days = list(range(since, today + DAY_MS, DAY_MS))
-    dli = plantmod.daily_dli(hours, all_days, sky, led)
+    dli = plantmod.daily_dli(hours, all_days, factor)
     td = dli[today]
-    profile = plantmod.hour_profile(hours, today - plantmod.AVERAGE_DAYS * DAY_MS, today, sky, led)
+    profile = plantmod.hour_profile(hours, today - plantmod.AVERAGE_DAYS * DAY_MS, today, factor)
     fc = plantmod.forecast(td, now, profile)
     recent = [dli[d] for d in range(today - plantmod.AVERAGE_DAYS * DAY_MS, today, DAY_MS)]
     complete = [x for x in recent if x.coverage >= plantmod.COMPLETE_COVERAGE]
     avg7 = sum(x.total for x in complete) / len(complete) if len(complete) >= 3 else None
-    day7 = sum(x.day_mol for x in complete)
-    night7 = sum(x.night_mol for x in complete)
     oldest = ctx.conn.execute("SELECT MIN(bucket_start) FROM rollup_hour WHERE device_id=? AND attribute='illuminance'",
                               (s.device_id,)).fetchone()[0]
     elapsed = max(1, now - today)
     shown = [dli[d] for d in range(first, today + DAY_MS, DAY_MS)]
     out.update({
         "has_data": any(x.covered_ms for x in shown) or bool(td.covered_ms),
-        "led_factor": led,
+        "factor": factor,
         "oldest_ms": oldest,
         "complete_coverage": plantmod.COMPLETE_COVERAGE,
-        "bars": [{"day": x.day, "day_mol": _r(x.day_mol, 3), "night_mol": _r(x.night_mol, 3), "total": _r(x.total, 3),
+        "bars": [{"day": x.day, "total": _r(x.total, 3),
                   "coverage": _r(min(1.0, x.coverage), 3), "today": x.day == today} for x in shown],
-        "today": {"so_far": _r(td.total, 3), "day_mol": _r(td.day_mol, 3), "night_mol": _r(td.night_mol, 3),
-                  "coverage": _r(min(1.0, td.covered_ms / elapsed), 3), "forecast": _r(fc, 3)},
+        "today": {"so_far": _r(td.total, 3), "coverage": _r(min(1.0, td.covered_ms / elapsed), 3), "forecast": _r(fc, 3)},
         "recent": {"days": len(complete), "of": plantmod.AVERAGE_DAYS, "avg": _r(avg7, 3),
-                   "day_share": _r(day7 / (day7 + night7), 3) if day7 + night7 > 0 else None,
                    "verdict": plantmod.verdict(avg7, p["target_low"], p["target_high"])},
     })
     return out

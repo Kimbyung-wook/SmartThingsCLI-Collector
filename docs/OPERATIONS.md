@@ -166,11 +166,8 @@ sudo -u stcollector cat /run/stcollector-netmon/current.json
 ### 식물 탭
 
 - 식물은 대시보드 식물 탭에서 추가·수정·삭제. 저장 위치는 `/var/lib/stcollector/plants/plants.db`
-- 일출·일몰 계산용 좌표 (선택)
-  - 설정에 `[plants] latitude`, `longitude`를 적고 웹 재시작. 소수 둘째 자리면 충분
-  - 둘 다 비우면 KST 6~18시를 낮으로 봄. 하나만 적으면 웹이 시작하지 않음(설정 오류)
-  - 좌표는 RPi 밖으로 나가지 않음
-- 계산 방법, 계수, 목표 범위의 근거: [PLANTS](PLANTS.md)
+- 설정 파일에 넣을 것은 없음
+- 계산 방법, 주 조명 종류별 계수, 목표 범위의 근거: [PLANTS](PLANTS.md)
 
 ### 설정 바꾸기
 

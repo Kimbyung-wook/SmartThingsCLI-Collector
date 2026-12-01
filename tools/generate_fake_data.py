@@ -430,7 +430,7 @@ def generate_plants(db_path: Path) -> int:
     lux = {device_id("luxx", i) for i in range(4)}
     examples = [
         {"name": "예시 관엽식물", "preset": "foliage", "stage": "all", "target_low": 4.0, "target_high": 10.0,
-         "device_id": device_id("luxx", 0), "light": "led_neutral", "watts": 18, "lamp_count": 2},
+         "device_id": device_id("luxx", 0), "light": "led_white", "watts": 18, "lamp_count": 2},
         {"name": "예시 허브", "preset": "herb", "stage": "all", "target_low": 12.0, "target_high": 25.0,
          "device_id": device_id("luxx", 1), "light": "led_full", "watts": None, "lamp_count": None},
     ]

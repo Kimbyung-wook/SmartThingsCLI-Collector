@@ -1,10 +1,9 @@
 """식물 탭: 조도(lux)로 하루 광량(DLI)을 계산하고, 식물 설정을 저장한다.
 
-- 조도 → PPFD(µmol·m⁻²·s⁻¹): 광원별 환산 계수를 곱한다. 낮(일출~일몰)은 햇빛 계수,
-  밤은 사용자가 고른 조명 계수를 쓴다 (낮에는 햇빛과 조명이 섞이지만 햇빛 계수로 본다).
+- 조도 → PPFD(µmol·m⁻²·s⁻¹): 식물마다 고른 "주 조명 종류"의 계수 하나를 하루 전체에 곱한다.
+  다른 빛이 섞이면 그만큼 오차가 생긴다 (docs/PLANTS.md).
 - DLI(mol·m⁻²·d⁻¹) = 하루(KST) 동안 PPFD 를 적분한 값. 시간 집계(rollup_hour)의 시간 가중
   평균을 그 시간 전체에 적용하고, 값이 없던 시간은 결측으로 둔다.
-- 일출·일몰은 표준 라이브러리 math 로 계산한다 (위키백과 "Sunrise equation", 오차 수 분).
 - 식물 설정은 수집 DB 와 다른 파일(plants/plants.db)에 둔다. 웹 서비스가 쓰는 곳은 이 파일뿐이다.
 
 계수와 목표 범위의 근거는 docs/PLANTS.md 에 있다.
@@ -26,18 +25,19 @@ HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
 KST_OFFSET_MS = 9 * HOUR_MS
 
-# ---- 환산 계수 (µmol·m⁻²·s⁻¹ per lux) ----------------------------------------------
-SUN_FACTOR = 0.0185  # 햇빛. Apogee Instruments 표 (PPFD 1 = 54 lux)
-
-# key -> (화면 이름, 계수, 추정 여부)
+# ---- 주 조명 종류와 환산 계수 (µmol·m⁻²·s⁻¹ per lux) ------------------------------------
+# key -> (화면 이름, 계수, 추정 여부). 근거는 docs/PLANTS.md
 LIGHT_SOURCES: dict[str, tuple[str, float, bool]] = {
-    "led_daylight": ("주광색 LED (5000~6500K)", 0.0146, False),   # AGi32 표 5000K 백색 LED 14.6/klx
-    "led_neutral": ("주백색·백색 LED (약 4000K)", 0.0143, False),  # AGi32 표 4000K 백색 LED 14.3/klx
-    "led_warm": ("전구색 LED (2700~3000K)", 0.0171, False),       # AGi32 표 3000K 백색 LED 17.1/klx
-    "led_full": ("풀스펙트럼 식물등 (백색 계열)", 0.0160, True),   # 제품마다 다름. 백색 LED 값 사이로 추정
-    "fluorescent": ("형광등 (주광색)", 0.0135, False),             # Apogee 표 cool white fluorescent
+    "led_white": ("백색·주광색 LED (4000~6500K)", 0.0145, False),  # AGi32 표 4000K 14.3, 5000K 14.6 /klx
+    "led_warm": ("전구색 LED (2700~3000K)", 0.0171, False),        # AGi32 표 3000K 17.1/klx
+    "led_full": ("풀스펙트럼 LED (백색 계열 식물등)", 0.0160, True),  # 제품마다 다름. 백색 LED 값 사이로 추정
+    "grow_rb": ("식물등 (적색·청색)", 0.089, True),               # Waveform Lighting 450+650nm 계산 (lux = 11.27 × PPFD)
+    "sun": ("햇빛 (창가)", 0.0185, False),                        # Apogee 표 (PPFD 1 = 54 lux)
+    "fluorescent": ("형광등 (주광색)", 0.0135, False),              # Apogee 표 cool white fluorescent
 }
-DEFAULT_LIGHT = "led_daylight"
+DEFAULT_LIGHT = "led_white"
+# 이전 키 (저장된 값이 있으면 읽을 때만 바꿔 본다)
+_LEGACY_LIGHT = {"led_daylight": "led_white", "led_neutral": "led_white"}
 
 # ---- 식물 프리셋 (목표 DLI, mol·m⁻²·d⁻¹) ----------------------------------------------
 # 단계마다 (key, 화면 이름, 하한, 상한, 추정 여부). 단계가 하나면 key "all".
@@ -62,11 +62,15 @@ MAX_PLANTS = 20
 NAME_MAX = 40
 COMPLETE_COVERAGE = 0.8  # 하루 중 이만큼 데이터가 있어야 평균·판단에 넣는다
 AVERAGE_DAYS = 7
-DEFAULT_DAY_HOURS = (6, 18)  # 위도·경도가 없을 때 낮으로 보는 KST 시각
 
 
-def light_factor(light: str) -> float:
-    return LIGHT_SOURCES.get(light, LIGHT_SOURCES[DEFAULT_LIGHT])[1]
+def light_key(light: str | None) -> str:
+    light = _LEGACY_LIGHT.get(light, light)
+    return light if light in LIGHT_SOURCES else DEFAULT_LIGHT
+
+
+def light_factor(light: str | None) -> float:
+    return LIGHT_SOURCES[light_key(light)][1]
 
 
 def stage_of(preset: str, stage: str | None):
@@ -77,77 +81,6 @@ def stage_of(preset: str, stage: str | None):
     return stages[0] if stages else None
 
 
-# ---- 일출·일몰 ------------------------------------------------------------------
-_J2000 = 2451545.0
-_UNIX_JD = 2440587.5
-
-
-def _jd(ms: float) -> float:
-    return ms / DAY_MS + _UNIX_JD
-
-
-def _ms(jd: float) -> int:
-    return int(round((jd - _UNIX_JD) * DAY_MS))
-
-
-def sun_times(day_start_ms: int, latitude: float, longitude: float) -> tuple[int, int] | str:
-    """KST 하루 [day_start, +24h) 의 (일출, 일몰) UTC ms. 해가 뜨지 않으면 "night", 지지 않으면 "day"."""
-    rad = math.radians
-    phi = rad(latitude)
-    best = None
-    base = math.floor(_jd(day_start_ms + DAY_MS // 2) - _J2000)
-    for n in (base - 1, base, base + 1):
-        j_star = n - longitude / 360.0
-        m = (357.5291 + 0.98560028 * j_star) % 360.0
-        c = 1.9148 * math.sin(rad(m)) + 0.02 * math.sin(rad(2 * m)) + 0.0003 * math.sin(rad(3 * m))
-        lam = (m + c + 180.0 + 102.9372) % 360.0
-        transit = _J2000 + j_star + 0.0053 * math.sin(rad(m)) - 0.0069 * math.sin(rad(2 * lam))
-        t_ms = _ms(transit)
-        if day_start_ms <= t_ms < day_start_ms + DAY_MS:
-            best = (transit, lam)
-            break
-    if best is None:  # 경도 범위 밖 같은 비정상 입력
-        return "night"
-    transit, lam = best
-    sin_d = math.sin(rad(lam)) * math.sin(rad(23.4397))
-    cos_d = math.cos(math.asin(sin_d))
-    cos_w = (math.sin(rad(-0.833)) - math.sin(phi) * sin_d) / (math.cos(phi) * cos_d)
-    if cos_w > 1:
-        return "night"
-    if cos_w < -1:
-        return "day"
-    w = math.degrees(math.acos(cos_w))
-    return _ms(transit - w / 360.0), _ms(transit + w / 360.0)
-
-
-class DayNight:
-    """시간 구간의 낮 비율. 위도·경도가 없으면 KST 6~18시를 낮으로 본다."""
-
-    def __init__(self, latitude: float | None, longitude: float | None):
-        self.located = latitude is not None and longitude is not None
-        self.latitude, self.longitude = latitude, longitude
-        self._cache: dict[int, tuple[int, int] | str] = {}
-
-    def window(self, day_start: int) -> tuple[int, int] | str:
-        if day_start not in self._cache:
-            if self.located:
-                self._cache[day_start] = sun_times(day_start, self.latitude, self.longitude)
-            else:
-                a, b = DEFAULT_DAY_HOURS
-                self._cache[day_start] = (day_start + a * HOUR_MS, day_start + b * HOUR_MS)
-        return self._cache[day_start]
-
-    def day_ms(self, start: int, end: int) -> int:
-        """[start, end) 중 낮인 시간(ms). 하루(KST)를 넘지 않는 구간에 쓴다."""
-        w = self.window(kst_day_start(start))
-        if w == "day":
-            return end - start
-        if w == "night":
-            return 0
-        rise, set_ = w
-        return max(0, min(end, set_) - max(start, rise))
-
-
 def kst_day_start(ms: int) -> int:
     return ms - (ms + KST_OFFSET_MS) % DAY_MS
 
@@ -156,56 +89,43 @@ def kst_day_start(ms: int) -> int:
 # hours: {시작 ms: (평균 lux, 데이터가 있던 ms, 적용할 길이 ms)}
 #   끝난 시간은 길이 1시간, 지금 진행 중인 시간은 지금까지의 길이.
 
-def hour_mol(start: int, avg_lux: float, span_ms: int, sky: DayNight, led_factor: float) -> tuple[float, float]:
-    """한 시간 조각의 (낮 mol, 밤 mol)."""
-    day = sky.day_ms(start, start + span_ms)
-    night = span_ms - day
-    k = 1e-9  # lux·ms × (µmol/s per lux) → mol : /1000 (ms→s) /1e6 (µmol→mol)
-    return avg_lux * SUN_FACTOR * day * k, avg_lux * led_factor * night * k
+def hour_mol(avg_lux: float, span_ms: int, factor: float) -> float:
+    """한 시간 조각의 mol. lux·ms × (µmol/s per lux) → mol : /1000 (ms→s) /1e6 (µmol→mol)"""
+    return avg_lux * factor * span_ms * 1e-9
 
 
 @dataclass
 class DayDli:
     day: int
-    day_mol: float = 0.0
-    night_mol: float = 0.0
+    total: float = 0.0
     covered_ms: int = 0
     span_ms: int = 0   # 계산에 쓴 길이 (오늘은 지금까지)
-
-    @property
-    def total(self) -> float:
-        return self.day_mol + self.night_mol
 
     @property
     def coverage(self) -> float:
         return self.covered_ms / DAY_MS
 
 
-def daily_dli(hours: dict[int, tuple[float, int, int]], days: list[int], sky: DayNight,
-              led_factor: float) -> dict[int, DayDli]:
+def daily_dli(hours: dict[int, tuple[float, int, int]], days: list[int], factor: float) -> dict[int, DayDli]:
     out = {d: DayDli(d) for d in days}
     for start, (avg, covered, span) in hours.items():
         item = out.get(kst_day_start(start))
         if item is None or avg is None or covered <= 0:
             continue
-        dm, nm = hour_mol(start, max(0.0, avg), span, sky, led_factor)
-        item.day_mol += dm
-        item.night_mol += nm
+        item.total += hour_mol(max(0.0, avg), span, factor)
         item.covered_ms += covered
         item.span_ms += span
     return out
 
 
-def hour_profile(hours: dict[int, tuple[float, int, int]], since: int, until: int, sky: DayNight,
-                 led_factor: float) -> dict[int, float]:
+def hour_profile(hours: dict[int, tuple[float, int, int]], since: int, until: int, factor: float) -> dict[int, float]:
     """[since, until) 의 끝난 시간들로 시각(KST 0~23시)별 평균 mol (오늘 예상치 계산용)."""
     sums: dict[int, list[float]] = {}
     for start, (avg, covered, span) in hours.items():
         if not since <= start < until or avg is None or covered < HOUR_MS // 2 or span < HOUR_MS:
             continue
-        dm, nm = hour_mol(start, max(0.0, avg), HOUR_MS, sky, led_factor)
         acc = sums.setdefault(((start + KST_OFFSET_MS) % DAY_MS) // HOUR_MS, [0.0, 0])
-        acc[0] += dm + nm
+        acc[0] += hour_mol(max(0.0, avg), HOUR_MS, factor)
         acc[1] += 1
     return {h: s / n for h, (s, n) in sums.items()}
 

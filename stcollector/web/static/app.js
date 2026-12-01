@@ -660,7 +660,7 @@
   // ---- 식물 (하루 광량 DLI) ----------------------------------------------------------
   const VERDICT = { ok: ['충분', 'on'], low: ['부족', 'warn'], high: ['과다', 'bad'] };
   const TARGET_SOURCE = { estimated: '추정값', reference: '참고 자료 값', user: '직접 입력' };
-  const DAY_COLOR = 'var(--hrange)', NIGHT_COLOR = 'var(--s1)';
+  const DLI_COLOR = 'var(--hrange)';
   const molText = v => (v == null ? '—' : fmt(v, v < 10 ? 1 : 0) + ' mol');
   const pct = v => (v == null ? '—' : fmt(v * 100) + '%');
   const targetText = p => fmt(p.target_low, 1) + '~' + fmt(p.target_high, 1) + ' mol';
@@ -676,7 +676,7 @@
   function plantLine(p) {
     const lamp = (p.watts ? ` ${fmt(p.watts, p.watts % 1 ? 1 : 0)}W` : '') + (p.lamp_count ? ` × ${p.lamp_count}` : '');
     return `${p.preset_label}${p.stage_label ? ' · ' + p.stage_label : ''} · 목표 ${targetText(p)} (${TARGET_SOURCE[p.target_source]}) · `
-      + `센서 ${p.sensor_name || '없음'} · ${p.light_label}${lamp}`;
+      + `센서 ${p.sensor_name || '없음'} · 주 조명 ${p.light_label}${lamp}`;
   }
   async function vPlant() {
     const info = await api('/api/plants');
@@ -701,37 +701,31 @@
       stat('오늘 지금까지', molText(t.so_far), '데이터 ' + pct(t.coverage)),
       stat('오늘 예상', molText(t.forecast), t.forecast == null ? '최근 7일 기록이 모자람' : '남은 시간은 최근 7일 같은 시각 평균'),
       stat('최근 7일 평균', molText(r.avg), r.avg == null ? `온전한 날 ${r.days}일 (3일 이상 필요)` : `온전한 날 ${r.days}/${r.of}일`),
-      h('div', { class: 'stat' }, h('span', { text: '판단 (7일 평균)' }), h('b', null, v ? statusPill(v[0], v[1]) : '—'), h('small', { text: '목표 ' + targetText(p) })),
-      stat('빛의 비중 (7일)', r.day_share == null ? '—' : `낮 ${pct(r.day_share)} · 밤 ${pct(1 - r.day_share)}`, '낮은 햇빛+조명, 밤은 조명'));
-    const sun = d.sun;
-    const sunText = !sun.located ? '위도·경도가 설정되지 않아 6~18시를 낮으로 계산'
-      : sun.polar ? (sun.polar === 'day' ? '오늘은 해가 지지 않음' : '오늘은 해가 뜨지 않음')
-        : `오늘 일출 ${hm(sun.sunrise)} · 일몰 ${hm(sun.sunset)}`;
+      h('div', { class: 'stat' }, h('span', { text: '판단 (7일 평균)' }), h('b', null, v ? statusPill(v[0], v[1]) : '—'), h('small', { text: '목표 ' + targetText(p) })));
     const bars = d.bars, last = bars.length - 1;
     const host = chartHost();
     later(() => Charts.stack(host, {
       labels: bars.map(b => md(b.day)), title: i => ymd(bars[i].day) + (bars[i].today ? ' (오늘, 지금까지)' : ''),
-      parts: [{ name: '낮 (햇빛+조명)', color: DAY_COLOR, values: bars.map(b => b.day_mol) },
-        { name: '밤 (조명)', color: NIGHT_COLOR, values: bars.map(b => b.night_mol) }],
+      parts: [{ name: '하루 광량', color: DLI_COLOR, values: bars.map(b => b.total) }],
       band: [p.target_low, p.target_high], faded: i => !bars[i].today && bars[i].coverage < d.complete_coverage,
       ghost: { i: last, value: t.forecast, name: '오늘 예상' }, extra: i => [{ key: '데이터', value: pct(bars[i].coverage) }],
       unit: 'mol', digits: 1,
       aria: `${p.name} 날짜별 하루 광량 막대 차트와 목표 범위. 값은 아래 표로도 볼 수 있습니다.`,
     }));
-    const sec = section('날짜별 하루 광량 (DLI, mol/m²/일)', sunText);
+    const sec = section('날짜별 하루 광량 (DLI, mol/m²/일)', `주 조명 ${p.light_label} 기준 · 계수 ${d.factor}${p.light_estimated ? ' (추정)' : ''}`);
     const judge = b => (b.today || b.coverage < d.complete_coverage ? (b.today ? '진행 중' : '데이터 부족')
       : (VERDICT[b.total < p.target_low ? 'low' : b.total > p.target_high ? 'high' : 'ok'][0]));
     sec.append(h('div', { class: 'legend' },
-      legendBox(DAY_COLOR, '낮 (햇빛+조명)'), legendBox(NIGHT_COLOR, '밤 (조명)'),
+      legendBox(DLI_COLOR, '하루 광량'),
       h('span', null, h('i', { class: 'tband-key' }), '목표 범위'),
       h('span', null, h('i', { class: 'dash-key' }), '오늘 예상'),
       h('span', { text: '흐린 막대는 데이터 ' + pct(d.complete_coverage) + ' 미만' })),
       host,
-      tableView(() => table(['날짜', '낮', '밤', '합계', '데이터', '판단'],
-        bars.slice().reverse().map(b => [ymd(b.day), fmt(b.day_mol, 2), fmt(b.night_mol, 2), fmt(b.total, 2), pct(b.coverage), judge(b)]),
-        i => i > 0 && i < 5)));
+      tableView(() => table(['날짜', 'DLI', '데이터', '판단'],
+        bars.slice().reverse().map(b => [ymd(b.day), fmt(b.total, 2), pct(b.coverage), judge(b)]),
+        i => i > 0 && i < 3)));
     const notes = h('div', { class: 'notes' },
-      h('p', { class: 'sub', text: `환산: 낮은 lux × ${d.sun_factor} (햇빛), 밤은 lux × ${d.led_factor} (${p.light_label}) → µmol/m²/s, 하루 동안 더한 값이 DLI입니다. 낮에 켠 조명도 햇빛 계수로 계산합니다.` }),
+      h('p', { class: 'sub', text: `환산: lux × ${d.factor} (${p.light_label}) → µmol/m²/s, 하루 동안 더한 값이 DLI입니다. 하루 전체를 주 조명 계수 하나로 계산하므로, 다른 빛(햇빛, 방 조명)이 섞이면 그만큼 오차가 생깁니다.` }),
       h('p', { class: 'sub', text: '조도 센서 위치와 잎 위치의 밝기 차이, 창유리와 방충망에 의한 감소는 따로 반영하지 않습니다. 판단은 데이터가 ' + pct(d.complete_coverage) + ' 이상인 최근 7일의 평균으로 합니다.' }));
     return [controls, head, stats, sec, notes];
   }
@@ -739,7 +733,7 @@
     const editing = S.plantEdit === 'new' ? null : info.plants.find(x => x.id === S.plantEdit);
     if (S.plantEdit !== 'new' && !editing) { S.plantEdit = null; return vPlant(); }
     const cur = editing || { name: '', preset: 'foliage', stage: null, device_id: info.sensors[0] ? info.sensors[0].id : '',
-      light: 'led_daylight', watts: null, lamp_count: null };
+      light: info.lights[0].key, watts: null, lamp_count: null };
     const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { text: label }), control, hint || null);
     const num = (value, attrs) => h('input', { type: 'number', inputmode: 'decimal', value: value == null ? '' : value, ...attrs });
     const name = h('input', { type: 'text', maxlength: '40', value: cur.name, required: '', autocomplete: 'off' });
@@ -780,7 +774,7 @@
       stageField,
       h('div', { class: 'row2' }, field('목표 하한 (mol/m²/일)', low), field('목표 상한', high)), note,
       field('조도 센서', sensor, h('small', { text: '식물이 받는 빛을 재는 센서' })),
-      field('조명 종류', light, h('small', { text: '숫자는 lux → µmol/m²/s 환산 계수. 밤 시간에 씁니다' })),
+      field('주 조명 종류', light, h('small', { text: '이 식물이 주로 받는 빛. 숫자는 lux → µmol/m²/s 환산 계수로, 하루 전체에 씁니다' })),
       h('div', { class: 'row2' }, field('와트 (참고)', watts), field('개수 (참고)', count)),
       err,
       h('div', { class: 'actions' }, save,

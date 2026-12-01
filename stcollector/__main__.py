@@ -188,12 +188,11 @@ def cmd_rollup(cfg, args) -> int:
 
 
 def cmd_web(cfg, args) -> int:
-    from .settings import load_netmon_settings, load_plant_settings, load_sysmon_settings, load_web_settings
+    from .settings import load_netmon_settings, load_sysmon_settings, load_web_settings
     from .web.server import serve
 
     return serve(cfg.db_path, load_web_settings(cfg.source_path),
-                 load_sysmon_settings(cfg.source_path).runtime_file, load_netmon_settings(cfg.source_path),
-                 load_plant_settings(cfg.source_path))
+                 load_sysmon_settings(cfg.source_path).runtime_file, load_netmon_settings(cfg.source_path))
 
 
 def cmd_sysmon(cfg, args) -> int:

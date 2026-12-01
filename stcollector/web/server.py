@@ -21,7 +21,7 @@ from pathlib import Path
 from ..config import ConfigError
 from ..db import Database
 from ..plants import PlantError, PlantStore, plants_db_path
-from ..settings import NetmonSettings, PlantSettings, SysmonSettings, WebSettings, netmon_db_path, sysmon_db_path
+from ..settings import NetmonSettings, SysmonSettings, WebSettings, netmon_db_path, sysmon_db_path
 from . import api
 from .session import LoginLimiter, Sessions, valid_hash, verify_password
 
@@ -86,7 +86,7 @@ class App:
     def __init__(self, db_path: Path, settings: WebSettings, clock=time.time,
                  sysmon_db: Path | None = None, sysmon_current: Path | None = None,
                  netmon: NetmonSettings | None = None, netmon_db: Path | None = None,
-                 plants: PlantSettings | None = None, plants_db: Path | None = None):
+                 plants_db: Path | None = None):
         if not settings.password_hash:
             raise ConfigError(
                 "대시보드 비밀번호가 설정되지 않아 웹서버를 시작하지 않습니다. "
@@ -109,7 +109,6 @@ class App:
         self.netmon = netmon or NetmonSettings()
         self.netmon_db = Path(netmon_db) if netmon_db else netmon_db_path(self.db_path)
         # 식물 설정: 웹이 쓰는 유일한 DB. 수집 DB 는 위의 읽기 전용 연결만 쓴다.
-        self.plant_settings = plants or PlantSettings()
         self.plants = PlantStore(plants_db if plants_db else plants_db_path(self.db_path), clock=clock)
 
     def netmon_view(self) -> dict:
@@ -349,8 +348,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         conn = app.connect()
         try:
-            ctx = api.Context(conn, int(app.clock() * 1000), app.db_path, plants=app.plants,
-                              plant_settings=app.plant_settings)
+            ctx = api.Context(conn, int(app.clock() * 1000), app.db_path, plants=app.plants)
             result = api.plant_write(ctx, path, data)
         except PlantError as e:
             self._json_error(400, str(e))
@@ -377,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ctx = api.Context(conn, int(app.clock() * 1000), app.db_path, app.sysmon_db, app.sysmon_current,
                               air_temp_in_rooms=app.settings.air_quality_temp_in_rooms, netmon=app.netmon_view(),
-                              plants=app.plants, plant_settings=app.plant_settings)
+                              plants=app.plants)
             data = api.hub_status(ctx)
         except sqlite3.Error:
             log.exception("DB 조회 실패: %s", HUB_PATH)
@@ -408,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ctx = api.Context(conn, now_ms, app.db_path, app.sysmon_db, app.sysmon_current,
                               air_temp_in_rooms=app.settings.air_quality_temp_in_rooms, netmon=app.netmon_view(),
-                              plants=app.plants, plant_settings=app.plant_settings)
+                              plants=app.plants)
             if live:
                 version = str(now_ms // LIVE_CACHE_MS)
                 if path.startswith("/api/plant"):
@@ -456,9 +454,8 @@ class Server(ThreadingHTTPServer):
 
 
 def serve(db_path: Path, settings: WebSettings, sysmon_current: str | None = None,
-          netmon: NetmonSettings | None = None, plants: PlantSettings | None = None) -> int:
-    app = App(db_path, settings, sysmon_current=Path(sysmon_current) if sysmon_current else None, netmon=netmon,
-              plants=plants)
+          netmon: NetmonSettings | None = None) -> int:
+    app = App(db_path, settings, sysmon_current=Path(sysmon_current) if sysmon_current else None, netmon=netmon)
     server = Server((settings.host, settings.port), app)
 
     def stop(*_):
