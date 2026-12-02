@@ -290,6 +290,13 @@ flowchart LR
   - JSON API
   - 차트는 집계 테이블에서만 조회
   - `readings`는 최신값과 아직 집계되지 않은 오늘 구간의 최대·최소에만 사용
+  - 측정 항목 목록 두 가지 (`Context`)
+    - `index`: `rollup_series` 기준. 차트처럼 집계 테이블을 읽는 화면(추세, 조도 분포, 재실, 플러그, 공기질 차트, 식물)
+    - `live_index`: `index` + 첫 집계 전 항목. 현재값 화면(요약 방 카드, 공기질 현재값, 상태 탭 센서 목록·배터리)과 방 목록·색 순서
+    - 첫 집계 전 항목: `rollup_dirty`·`rollup_claimed`에 있고 `rollup_series`에 없는 (기기, 컴포넌트, capability, 속성). 두 표는 집계 전 시간대만 담아 작음. 단위는 그 항목의 최신 측정값 1건(기본 키 조회)
+    - 고르는 규칙은 같음: (기기, 속성)마다 `_series_rank`(main 컴포넌트, capability 순위, PM2.5는 `fineDustSensor` 우선), 공기질 기기 온습도 제외. 집계는 `rollup_claimed`의 항목을 모두 `rollup_series`에 등록하므로, 다음 집계 뒤 `index`가 지금의 `live_index`와 같음
+    - 방 이름·기기 이름: 두 목록 모두 `devices` 표를 그때그때 읽음. 앱에서 방을 옮긴 뒤 기기 목록을 새로고침하면 집계를 기다리지 않고 바뀜
+    - 화면: 상태 탭 센서 목록에 "첫 집계 전" 표시. 추세·공기질 차트에 "첫 집계 뒤 차트에 나옵니다" 안내(`/api/series`의 `pending`)
   - `/hub/status`: SmartThings 허브용 요약 (아래 [허브 상태 경로](#허브-상태-경로-hubstatus))
   - `/api/air`: 공기질 탭의 틀. 데이터가 있는 항목(단위별), 데이터가 없는 자리(`reserved`), 방별 현재값·등급. 차트는 `/api/series`로 받음
   - `/api/series`: 공기질 항목도 받고 계열마다 단위와 자릿수를 실음

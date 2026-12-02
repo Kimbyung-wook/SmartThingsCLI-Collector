@@ -87,11 +87,12 @@ def _choice(params: dict, name: str, allowed, default=None) -> str:
 
 
 class Series:
-    __slots__ = ("device_id", "component", "capability", "attribute", "unit", "label", "room", "room_id")
+    __slots__ = ("device_id", "component", "capability", "attribute", "unit", "label", "room", "room_id", "pending")
 
-    def __init__(self, row):
+    def __init__(self, row, pending: bool = False):
         self.device_id, self.component, self.capability, self.attribute = row[0], row[1], row[2], row[3]
         self.unit, self.label, self.room, self.room_id = row[4], row[5] or row[0], row[6], row[7]
+        self.pending = pending  # 아직 첫 집계 전 (rollup_series 에 없음). 현재값 화면에만 쓴다
 
     @property
     def key(self):
@@ -114,6 +115,7 @@ class Context:
         self.plants = plants                  # plants.PlantStore (웹 서버만 넘긴다)
         self.control = control                # control.ControlFiles (수집기에 보내는 요청)
         self._index = None
+        self._live_index = None
 
     def meta(self, key: str):
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -130,34 +132,72 @@ class Context:
     def closed_until(self):
         return self.meta_int("rollup_closed_until_ms")
 
+    # 측정 항목 목록 두 가지
+    #   index: 집계(rollup_series)가 아는 항목. 차트처럼 집계 테이블을 읽는 화면용
+    #   live_index: index + 다음 집계가 등록할 항목(rollup_dirty·rollup_claimed 에만 있는 것).
+    #     현재값 화면(요약 방 카드, 공기질 현재값, 상태 탭 센서 목록)용. 새 기기가 첫 집계(매시 2분) 전에도 보인다.
+    #   고르는 규칙(_series_rank, 공기질 기기 온습도 제외)은 같다. 집계는 rollup_claimed 의 항목을 모두
+    #   rollup_series 에 등록하므로(rollup._register_series), live_index 는 다음 집계 뒤의 index 와 같다.
     @property
     def index(self) -> dict[str, list[Series]]:
         if self._index is None:
-            best: dict[tuple[str, str], Series] = {}
-            air_devices = set()
-            for row in self.conn.execute(
-                "SELECT s.device_id, s.component, s.capability, s.attribute, s.unit, d.label, d.room_name, d.room_id, "
-                "d.capabilities_json FROM rollup_series s LEFT JOIN devices d USING(device_id)"
-            ):
-                s = Series(row)
-                if row[8] and is_air_device(_json_list(row[8])):
-                    air_devices.add(s.device_id)
-                key = (s.device_id, s.attribute)
-                cur = best.get(key)
-                if cur is None or _series_rank(s) < _series_rank(cur):
-                    best[key] = s
-            index: dict[str, list[Series]] = defaultdict(list)
-            for (device_id, attr), s in best.items():
-                if attr in CLIMATE_ATTRIBUTES and device_id in air_devices and not self.air_temp_in_rooms:
-                    continue  # 기본은 공기질 기기의 온습도를 방별 온습도에 섞지 않는다
-                index[attr].append(s)
-            for items in index.values():
-                items.sort(key=lambda s: (s.place, s.label))
-            self._index = index
+            self._index = self._build_index(live=False)
         return self._index
 
+    @property
+    def live_index(self) -> dict[str, list[Series]]:
+        if self._live_index is None:
+            self._live_index = self._build_index(live=True)
+        return self._live_index
+
+    def _pending_series(self) -> list[tuple]:
+        """집계 전 항목. rollup_dirty·rollup_claimed 는 집계 전 시간대만 담아 작고, 기본 키 순서로 읽는다."""
+        keys = self.conn.execute(
+            "SELECT device_id, component, capability, attribute FROM rollup_dirty "
+            "UNION SELECT device_id, component, capability, attribute FROM rollup_claimed "
+            "EXCEPT SELECT device_id, component, capability, attribute FROM rollup_series"
+        ).fetchall()
+        rows = []
+        for k in keys:
+            # 단위는 집계와 같이 최신 측정값의 단위 (readings 기본 키로 1건만 읽는다)
+            unit = self.conn.execute(
+                "SELECT unit FROM readings WHERE device_id=? AND component=? AND capability=? AND attribute=? "
+                "ORDER BY ts_ms DESC LIMIT 1", tuple(k),
+            ).fetchone()
+            dev = self.conn.execute("SELECT label, room_name, room_id, capabilities_json FROM devices WHERE device_id=?",
+                                    (k[0],)).fetchone()
+            rows.append((*tuple(k), unit[0] if unit else None, *(tuple(dev) if dev else (None, None, None, None))))
+        return rows
+
+    def _build_index(self, live: bool) -> dict[str, list[Series]]:
+        best: dict[tuple[str, str], Series] = {}
+        air_devices = set()
+        rows = [(r, False) for r in self.conn.execute(
+            "SELECT s.device_id, s.component, s.capability, s.attribute, s.unit, d.label, d.room_name, d.room_id, "
+            "d.capabilities_json FROM rollup_series s LEFT JOIN devices d USING(device_id)"
+        )]
+        if live:
+            rows += [(r, True) for r in self._pending_series()]
+        for row, pending in rows:
+            s = Series(row, pending)
+            if row[8] and is_air_device(_json_list(row[8])):
+                air_devices.add(s.device_id)
+            key = (s.device_id, s.attribute)
+            cur = best.get(key)
+            if cur is None or _series_rank(s) < _series_rank(cur):
+                best[key] = s
+        index: dict[str, list[Series]] = defaultdict(list)
+        for (device_id, attr), s in best.items():
+            if attr in CLIMATE_ATTRIBUTES and device_id in air_devices and not self.air_temp_in_rooms:
+                continue  # 기본은 공기질 기기의 온습도를 방별 온습도에 섞지 않는다
+            index[attr].append(s)
+        for items in index.values():
+            items.sort(key=lambda s: (s.place, s.label))
+        return index
+
     def rooms(self) -> list[str]:
-        names = {s.place for attr in (*SENSOR_ATTRIBUTES, *AIR_METRICS) for s in self.index.get(attr, [])}
+        """방 목록과 색 순서. 현재값 화면과 차트의 색이 같도록 live_index 기준."""
+        names = {s.place for attr in (*SENSOR_ATTRIBUTES, *AIR_METRICS) for s in self.live_index.get(attr, [])}
         return sorted(names)
 
     def color(self, place: str, rooms: list[str] | None = None):
@@ -168,10 +208,11 @@ class Context:
             return None
         return i if i < 8 else None  # 범주 색은 8개까지만, 나머지는 회색
 
-    def occupancy_series(self) -> list[Series]:
+    def occupancy_series(self, live: bool = False) -> list[Series]:
         chosen: dict[str, Series] = {}
+        index = self.live_index if live else self.index
         for attr in ("motion", "presence"):  # presence 가 나중에 덮어써서 우선한다
-            for s in self.index.get(attr, []):
+            for s in index.get(attr, []):
                 chosen[s.device_id] = s
         return sorted(chosen.values(), key=lambda s: (s.place, s.label))
 
@@ -313,7 +354,10 @@ def series(ctx: Context, params: dict) -> dict:
         else:
             unit = {"temperature": "°C", "humidity": "%", "illuminance": "lx"}[metric]
     oldest = _oldest(ctx, table, pairs)
-    return {"metric": metric, "period": period, "grain": grain, "unit": unit, "digits": digits,
+    # 현재값에는 보이지만 아직 첫 집계 전이라 차트에 없는 방 (화면 안내용)
+    pending_attrs = ("temperature",) if metric == "dewpoint" else (metric,)
+    pending = sorted({s.place for a in pending_attrs for s in ctx.live_index.get(a, []) if s.pending})
+    return {"metric": metric, "period": period, "grain": grain, "unit": unit, "digits": digits, "pending": pending,
             "view": TREND_PERIODS[period][1], "buckets": buckets, "closed_until": ctx.closed_until,
             "oldest_ms": oldest, "has_older": oldest is not None and oldest < start, "series": out}
 
@@ -603,7 +647,7 @@ def summary(ctx: Context, params: dict) -> dict:
     rooms = ctx.rooms()
     cards: dict[str, dict] = {r: {"name": r, "color": ctx.color(r, rooms)} for r in rooms}
     for attr in ENV_ATTRIBUTES:
-        for s in ctx.index.get(attr, []):
+        for s in ctx.live_index.get(attr, []):
             latest = ctx.latest(s)
             if latest is None or latest[1] is None:
                 continue
@@ -612,14 +656,14 @@ def summary(ctx: Context, params: dict) -> dict:
             card = cards[s.place]
             card[attr] = {"now": _r(latest[1], digits), "ts": latest[0],
                           "today_min": _r(lo, digits), "today_max": _r(hi, digits)}
-    for s in ctx.occupancy_series():
+    for s in ctx.occupancy_series(live=True):
         latest = ctx.latest(s)
         if latest is not None:
             cards[s.place]["occupancy"] = {
                 "occupied": latest[2] in ("active", "present"), "ts": latest[0],
             }
     for attr in SUMMARY_AIR:  # 공기질은 데이터가 있을 때만 카드에 더한다
-        for s in ctx.index.get(attr, []):
+        for s in ctx.live_index.get(attr, []):
             cur = _air_now(ctx, s)
             if cur is not None:
                 cards[s.place].setdefault("air", {})[attr] = cur
@@ -641,7 +685,7 @@ def _air_grade(ctx: Context, s: Series) -> str | None:
     for grade_attr, metric in AIR_GRADES.items():
         if metric != s.attribute:
             continue
-        for g in ctx.index.get(grade_attr, []):
+        for g in ctx.live_index.get(grade_attr, []):
             if g.device_id == s.device_id:
                 row = ctx.latest(g)
                 if row is not None and row[2] in GRADE_TEXT:
@@ -664,9 +708,9 @@ def air(ctx: Context, params: dict) -> dict:
     rooms = ctx.rooms()
     metrics, cards = [], {}
     for attr, (label, default_unit, note) in AIR_METRICS.items():
-        items = ctx.index.get(attr, [])
+        items = ctx.live_index.get(attr, [])
         if not items:
-            continue  # 데이터가 없는 항목은 숨긴다
+            continue  # 데이터가 없는 항목은 숨긴다 (집계 전 항목도 현재값은 보인다. 차트는 첫 집계 뒤)
         units = sorted({display_unit(s.unit or default_unit) for s in items}, key=lambda u: u or "")
         metrics.append({"key": attr, "label": label, "units": units, "note": note})
         for s in items:
@@ -700,7 +744,7 @@ def _disk(ctx: Context) -> dict:
 
 def _batteries(ctx: Context) -> list[dict]:
     out = []
-    for s in ctx.index.get("battery", []):
+    for s in ctx.live_index.get("battery", []):
         latest = ctx.latest(s)
         if latest is not None and latest[1] is not None:
             out.append({"device_id": s.device_id, "name": s.label, "room": s.room,
@@ -779,15 +823,16 @@ def status(ctx: Context, params: dict) -> dict:
     disk = _disk(ctx)
     batteries = _batteries(ctx)
     devices: dict[str, dict] = {}
-    for attr, items in ctx.index.items():
+    for attr, items in ctx.live_index.items():
         for s in items:
             latest = ctx.latest(s)
             if latest is None:
                 continue
             d = devices.setdefault(s.device_id, {"id": s.device_id, "name": s.label, "room": s.room,
-                                                 "last_ms": 0, "attributes": []})
+                                                 "last_ms": 0, "attributes": [], "pending": True})
             d["last_ms"] = max(d["last_ms"], latest[0])
             d["attributes"].append(attr)
+            d["pending"] = d["pending"] and s.pending  # 모든 항목이 첫 집계 전이면 True
     battery_of = {b["device_id"]: b["level"] for b in batteries}
     for d in devices.values():
         d["battery"] = battery_of.get(d["id"])

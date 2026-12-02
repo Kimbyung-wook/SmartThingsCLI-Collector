@@ -282,6 +282,11 @@
 
   // ---- 추세 -----------------------------------------------------------------------
   const unitDigits = d => d.digits;
+  /* 현재값에는 보이지만 첫 집계 전이라 차트에 아직 없는 방 */
+  const pendingRooms = list => {
+    const names = [...new Set(list.flatMap(d => d.pending || []))];
+    return names.length ? h('p', { class: 'sub', text: `${names.join(', ')}: 새로 찾은 기기라 첫 집계(매시 2분) 뒤 차트에 나옵니다` }) : null;
+  };
   async function vTrend() {
     const metric = S.metric, period = S.period;
     const d = await api('/api/series', { metric, period });
@@ -292,6 +297,7 @@
       seg('metric', METRICS, '측정 항목'), seg('period', PERIODS, '기간'),
       names.length > 1 ? seg('room', [['all', '방별 비교'], ...names.map(n => [n, n])], '방') : null);
     if (!available.length) return [controls, pendingNote()];
+    const pendingLine = pendingRooms([d]);
 
     const cmp = S.room === 'all' && available.length > 1;
     const rs = cmp ? available : (S.room === 'all' ? available : available.filter(x => x.name === S.room));
@@ -324,7 +330,7 @@
         visibleIndex(m.buckets, m.xend, g).map(i => [bucketTip(m.buckets[i], m.grain), ...shown.map(r => cell(r, i))]),
         i => i > 0);
     }, true);
-    return [controls, legend, g.bar, host, tv,
+    return [controls, pendingLine, legend, g.bar, host, tv,
       S.period === '24h' && d.closed_until ? h('p', { class: 'sub', text: `${stamp(d.closed_until)}까지 집계 · 매시 2분 갱신` }) : null];
   }
 
@@ -347,7 +353,7 @@
     const swatchName = r => { const k = h('i', { class: 'sw' }); k.style.background = color(r.color); return h('span', { class: 'room-name' }, k, h('span', { text: r.name })); };
     const cur = section('방별 현재값', '기기가 등급을 주면 괄호 안에 그대로 표시');
     cur.append(table(['방', ...slots.map(m => m.label)],
-      d.rooms.map(r => [swatchName(r), ...slots.map(m => airValue(r.values[m.key], d.grades))]), i => i > 0));
+      d.rooms.map(r => [swatchName(r), ...slots.map(m => airValue(r.values[m.key], d.grades))]), i => i > 0), pendingRooms(first) || '');
 
     const g = Charts.pan({
       view: PAN_VIEW[period], first: multiChunk(first), range: rangeText(period === '24h'),
@@ -989,7 +995,7 @@
       : h('p', { class: 'sub', text: d.closed_until ? '최근 14일 공백 없음' : '집계가 시작되면 표시' }));
     const sensors = section('센서별 마지막 보고');
     const low = b => b != null && b < 20;
-    sensors.append(d.devices.length ? table(['기기', '방', '마지막 보고', '배터리'], d.devices.map(x => [x.name, x.room || '—', `${stamp(x.last_ms)} (${ago(x.last_ms)})`,
+    sensors.append(d.devices.length ? table(['기기', '방', '마지막 보고', '배터리'], d.devices.map(x => [x.pending ? h('span', null, x.name, ' ', statusPill('첫 집계 전', 'warn')) : x.name, x.room || '—', `${stamp(x.last_ms)} (${ago(x.last_ms)})`,
       x.battery == null ? '—' : low(x.battery) ? statusPill(`${fmt(x.battery)}% 교체 권장`, 'warn') : fmt(x.battery) + '%']), i => i === 3)
       : h('p', { class: 'sub', text: '아직 보고한 센서 없음' }));
     const now = section('지금 수집', '새 기기를 SmartThings에 추가했거나 최신 값을 바로 보고 싶을 때. 평소에는 5분마다, 기기 목록은 하루에 한 번 자동으로 읽습니다');
