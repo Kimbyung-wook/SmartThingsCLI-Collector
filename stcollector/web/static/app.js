@@ -914,6 +914,61 @@
     out.push(log);
     return out;
   }
+  // ---- 지금 수집 (대시보드 → 수집기 요청) ---------------------------------------------
+  // 웹은 요청만 남기고 수집기가 몇 초 안에 알아채 처리한다. 진행 중에는 이 상자만 몇 초마다 다시 읽는다.
+  const hms = t => hm(t) + ':' + pad(kst(t).getUTCSeconds());
+  const COLLECT_STATE = { running: ['진행 중', 'warn'], done: ['성공', 'on'], failed: ['실패', 'bad'] };
+  function collectBox() {
+    const box = h('div', { class: 'collect' });
+    let timer = null, fetchedAt = 0;
+    async function load() {
+      clearTimeout(timer);
+      if (!box.isConnected && timer !== null) return;  // 다른 탭으로 옮겨 가면 멈춘다
+      let d;
+      try { d = await api('/api/collect-now'); fetchedAt = Date.now(); } catch (e) { if (e.message !== 'login') box.replaceChildren(h('p', { class: 'sub', text: '상태를 읽지 못했습니다' })); return; }
+      if (!d.available) { box.replaceChildren(); return; }
+      draw(d);
+      timer = setTimeout(load, d.busy ? 3000 : 30000);
+    }
+    function lastLine(k) {
+      const r = k.last;
+      if (!r) return h('small', { text: '아직 요청한 적 없음' });
+      const st = COLLECT_STATE[r.state] || [r.state, ''];
+      const parts = [`요청 ${hms(r.requested_ms)}`, r.started_ms ? `시작 ${hms(r.started_ms)}` : null, r.finished_ms ? `완료 ${hms(r.finished_ms)}` : null];
+      if (r.state === 'done') {
+        if (r.new_devices) parts.push(r.new_devices.length ? `새 기기 ${r.new_devices.length}개 (${r.new_devices.join(', ')})` : '새 기기 없음');
+        if (r.devices != null && k.kind === 'devices') parts.push(`수집 대상 ${r.devices}개`);
+        parts.push(`저장 ${fmt(r.inserted || 0)}건`);
+      }
+      if (r.message) parts.push(r.message);
+      return h('small', null, statusPill(st[0], st[1]), ' ', stamp(r.requested_ms).slice(0, 5) + ' · ' + parts.filter(Boolean).join(' · '));
+    }
+    function draw(d) {
+      const now = d.now_ms + (Date.now() - fetchedAt);
+      const rows = d.kinds.map(k => {
+        const wait = k.next_allowed_ms - now;
+        const busyHere = d.busy && d.busy.kind === k.kind;
+        const hint = busyHere ? (d.busy.state === 'pending' ? `수집기가 알아채기를 기다리는 중 (요청 ${hms(d.busy.since_ms)})` : `처리 중 · 시작 ${hms(d.busy.since_ms)}`)
+          : d.busy ? '다른 요청이 끝난 뒤 가능'
+            : wait > 0 ? `약 ${k.estimate_s}초 걸림 · 다음 가능 ${hms(k.next_allowed_ms)}`
+              : `약 ${k.estimate_s}초 걸림 · 지금 가능`;
+        const err = h('p', { class: 'err', role: 'alert' });
+        const btn = h('button', { type: 'button', class: 'primary', text: k.label, disabled: d.busy || wait > 0 ? '' : null,
+          onclick: async () => {
+            btn.disabled = true; err.textContent = '';
+            try { await post('/api/collect-now/request', { kind: k.kind }); }
+            catch (e) { if (e.message !== 'login') err.textContent = e.message; }
+            load();
+          } });
+        return h('div', { class: 'collect-row' }, h('div', { class: 'collect-btn' }, btn, h('small', { text: hint })), lastLine(k), err);
+      });
+      box.replaceChildren(...rows,
+        h('p', { class: 'sub', text: `최소 간격: 기기 목록 ${d.kinds[0].min_interval_s / 60}분, 측정값 ${d.kinds[1].min_interval_s / 60}분 · 수집기가 ${d.poll_s}초마다 요청을 확인 · 기기는 제어하지 않고 읽기만 합니다` }));
+    }
+    later(load);
+    return box;
+  }
+
   async function vStatus() {
     const [d, sys] = await Promise.all([api('/api/status'), api('/api/system', sysParams({ period: S.sysPeriod })).catch(e => { if (e.message === 'login') throw e; return null; })]);
     const token = d.auth_state === 'reauth_required' ? statusPill('재인증 필요', 'bad')
@@ -937,7 +992,9 @@
     sensors.append(d.devices.length ? table(['기기', '방', '마지막 보고', '배터리'], d.devices.map(x => [x.name, x.room || '—', `${stamp(x.last_ms)} (${ago(x.last_ms)})`,
       x.battery == null ? '—' : low(x.battery) ? statusPill(`${fmt(x.battery)}% 교체 권장`, 'warn') : fmt(x.battery) + '%']), i => i === 3)
       : h('p', { class: 'sub', text: '아직 보고한 센서 없음' }));
-    return [...systemSections(sys), section('수집'), main, gaps, sensors];
+    const now = section('지금 수집', '새 기기를 SmartThings에 추가했거나 최신 값을 바로 보고 싶을 때. 평소에는 5분마다, 기기 목록은 하루에 한 번 자동으로 읽습니다');
+    now.append(collectBox());
+    return [...systemSections(sys), section('수집'), main, now, gaps, sensors];
   }
 
   // ---- 틀 -------------------------------------------------------------------------

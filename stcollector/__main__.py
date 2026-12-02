@@ -150,7 +150,9 @@ def cmd_run(cfg, args) -> int:
         db = Database(cfg.db_path)
         try:
             log.info("수집 시작 (버전: %s, DB: %s, 방식 설정: %s)", __version__, cfg.db_path, cfg.mode)
-            Collector(cfg, client, db).run(stop)
+            from .control import ControlFiles, control_dir
+            # 대시보드의 "기기 목록 새로고침", "측정값 지금 가져오기" 요청 (웹은 요청 파일만 쓴다)
+            Collector(cfg, client, db, control=ControlFiles(control_dir(cfg.db_path))).run(stop)
         finally:
             db.close()
     log.info("수집 종료")

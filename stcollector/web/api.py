@@ -105,13 +105,14 @@ class Series:
 class Context:
     def __init__(self, conn, now_ms: int, db_path: Path, sysmon_db: Path | None = None,
                  sysmon_current: Path | None = None, air_temp_in_rooms: bool = False, netmon: dict | None = None,
-                 plants=None):
+                 plants=None, control=None):
         self.conn, self.now_ms, self.db_path = conn, now_ms, db_path
         self.sysmon_db, self.sysmon_current = sysmon_db, sysmon_current
         # 인터넷 사용량: {"enabled", "db", "current", "interval_s"} (server.App.netmon_view). 없으면 꺼진 것으로 본다
         self.netmon = netmon or {"enabled": False, "db": None, "current": None, "interval_s": 60}
         self.air_temp_in_rooms = air_temp_in_rooms
         self.plants = plants                  # plants.PlantStore (웹 서버만 넘긴다)
+        self.control = control                # control.ControlFiles (수집기에 보내는 요청)
         self._index = None
 
     def meta(self, key: str):
@@ -1458,7 +1459,19 @@ def plant_write(ctx: Context, path: str, data) -> dict:
     return {"ok": True, "plant": _plant_view(ctx, saved)}
 
 
+# ---- /api/collect-now: 기기 목록 새로고침, 측정값 지금 가져오기 -------------------------------
+def collect_now(ctx: Context, params: dict) -> dict:
+    """요청 가능 여부와 지난 결과. 처리는 수집기가 한다 (control.py)."""
+    if ctx.control is None:
+        return {"available": False}
+    out = ctx.control.status(ctx.now_ms)
+    out.update({"available": True, "now_ms": ctx.now_ms, "mode": ctx.meta("mode"),
+                "last_ok_ms": ctx.meta_int("last_ok_ms")})
+    return out
+
+
 ROLLUP_ROUTES = {"/api/series": series, "/api/lux-dist": lux_dist, "/api/occupancy": occupancy, "/api/plugs": plugs}
 # 현재값을 포함하는 API (짧게만 캐시)
 LIVE_ROUTES = {"/api/summary": summary, "/api/status": status, "/api/meta": meta, "/api/system": system, "/api/air": air,
-               "/api/network": network, "/api/plants": plants_info, "/api/plant-dli": plant_dli}
+               "/api/network": network, "/api/plants": plants_info, "/api/plant-dli": plant_dli,
+               "/api/collect-now": collect_now}

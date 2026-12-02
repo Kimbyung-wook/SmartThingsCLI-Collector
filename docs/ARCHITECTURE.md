@@ -140,6 +140,41 @@ flowchart TD
 
 - 성공할 때마다 기록: `meta.last_ok_ms`, `auth_state = ok`
 
+#### 대시보드 요청 (`control.py`)
+
+대시보드 상태 탭의 "기기 목록 새로고침", "측정값 지금 가져오기" 버튼은 수집기에 요청만 남긴다. CLI는 계속 수집 서비스만 실행한다.
+
+```mermaid
+sequenceDiagram
+    participant B as 브라우저
+    participant W as 웹 (stcollector-web)
+    participant F as control/ 폴더
+    participant C as 수집기 (stcollector)
+    B->>W: POST /api/collect-now/request {"kind"}
+    W->>W: 로그인·Origin·JSON 검사, 진행 중·최소 간격 확인
+    W->>F: request.json (임시 파일 → os.replace)
+    C->>F: 대기 중 5초마다 request.json 있는지 확인
+    C->>F: request.json 지우고 result.json에 "진행 중"
+    C->>C: 기기 목록 새로고침(+방식 결정) → 이력 조회 1회
+    C->>F: result.json에 성공·실패, 새 기기, 저장 건수
+    B->>W: GET /api/collect-now (진행 중이면 3초마다)
+    W->>F: result.json 읽기
+```
+
+| 항목 | 값 |
+|---|---|
+| 종류 | `devices`: `refresh_devices()`, `mode = "auto"`면 `detect_mode()`, 이어서 이력 조회 1회. 새 기기는 평소처럼 기기별 백필(`needs_backfill`)을 탐 |
+| | `readings`: 다음 주기(최대 `history_interval_s`)를 기다리지 않고 이력 조회 1회 (상태 방식이면 전 기기 현재값 조회) |
+| 최소 간격 | `devices` 10분, `readings` 1분. 종류마다 마지막 시작 시각 기준. 웹이 거절(429)하고, 수집기도 다시 확인해 너무 잦은 요청은 버림 |
+| 중복 | 기다리거나 진행 중인 요청이 있으면 종류와 관계없이 새 요청 거절(409) |
+| 확인 간격 | 수집기가 쉬는 동안 5초(`POLL_S`)마다 파일 존재만 확인 |
+| 오래된 요청 | 10분(`STALE_S`) 넘게 처리되지 않은 요청과 "진행 중"은 버려진 것으로 봄 (수집기 정지 등). 수집기는 그런 요청을 실행하지 않음 |
+| 결과 | 종류마다 마지막 1건: 요청·시작·완료 시각, 성공·실패, 수집 대상 기기 수, 새로 찾은 기기 이름(20개까지), 저장한 측정값 수, 실패 사유(200자) |
+| 처리 시간 표시 | 지난 성공 실행 시간 + 5초. 기록이 없으면 `devices` 약 35초, `readings` 약 12초 |
+
+- 기기를 제어하지 않음: 요청 종류는 두 가지뿐이고, 실행하는 명령은 평소 수집과 같은 읽기 명령(`ALLOWED_COMMANDS`)
+- 요청은 평소 주기와 같은 루프 안에서 처리하므로, CLI가 동시에 두 번 실행되지 않음
+
 ### 공기질 항목 (`air.py`)
 
 - 항목 정의는 `stcollector/air.py`에만 둠. 기준 기기는 PV28-CW (Edge 드라이버, component `main`)
@@ -250,7 +285,7 @@ flowchart LR
   - `ThreadingHTTPServer` 기반
   - 정적 파일은 시작할 때 메모리에 적재, 요청 경로는 그 표에서만 조회
   - 시작 때 스키마 적용 후 요청마다 읽기 전용(`mode=ro`) DB 연결 사용
-  - 쓰는 곳은 식물 설정 `plants/plants.db` 하나뿐 (`plants.PlantStore`). 수집 DB에는 쓰지 않음
+  - 쓰는 곳은 식물 설정 `plants/plants.db`와 수집기 요청 파일 `control/request.json`뿐. 수집 DB에는 쓰지 않음
 - `api.py`
   - JSON API
   - 차트는 집계 테이블에서만 조회
@@ -261,6 +296,7 @@ flowchart LR
   - `/api/network`: 인터넷 탭. `netmon.db`와 현재값 파일만 읽음 ([인터넷 사용량](#인터넷-사용량-netmonpy))
   - `/api/plants`, `/api/plant-dli`: 식물 탭. 식물 목록·프리셋·계수, 식물 하나의 일별 DLI. 계산 방법은 [PLANTS](PLANTS.md)
   - `POST /api/plants/save`, `POST /api/plants/delete`: 식물 설정 쓰기. 로그인, `Origin` 필수, JSON만 ([PLANTS: 쓰기 API의 보호](PLANTS.md#쓰기-api의-보호))
+  - `GET /api/collect-now`, `POST /api/collect-now/request`: 수집기 요청 상태와 요청. 쓰기 보호는 식물 설정과 같음 ([대시보드 요청](#대시보드-요청-controlpy))
 - `session.py`
   - scrypt 비밀번호 검증과 서명된 세션 쿠키
   - 세션 키는 비밀번호 해시에서 유도해 재시작해도 유지
@@ -301,6 +337,7 @@ flowchart LR
   - 현재값: 오늘 지금까지와 예상치, 최근 7일 평균과 판정(충분·부족·과다)
   - 차트: 일별 DLI 막대, 목표 범위 띠, 데이터가 80% 미만인 날은 흐리게, 오늘 예상치는 점선. 표 보기
 - 상태 탭
+  - 지금 수집: "기기 목록 새로고침", "측정값 지금 가져오기" 버튼. 걸리는 시간 추정과 다음 가능 시각, 마지막 결과 표시 ([대시보드 요청](#대시보드-요청-controlpy))
   - 기간: 1시간(1분별), 24시간(5분별, 14일보다 전은 1시간 평균)
   - RPi 현재값: CPU 온도, CPU 클럭, CPU Load(1분, %), 여유 메모리, 디스크 여유, 가동 시간
   - 차트: CPU 온도, CPU 클럭, CPU Load, 코어별 CPU 사용률
@@ -314,6 +351,7 @@ flowchart LR
 | `/api/series`, `/api/lux-dist`, `/api/occupancy`, `/api/plugs` | 집계 완료 시각과 현재 시 |
 | `/api/summary`, `/api/status`, `/api/meta`, `/api/system`, `/api/air`, `/api/network` | 15초 |
 | `/api/plants`, `/api/plant-dli` | 15초. 식물 설정을 쓰면 바로 무효 |
+| `/api/collect-now` | 요청·결과 파일이 바뀔 때까지 |
 
 ### 화면 상단 경고
 
@@ -424,7 +462,7 @@ flowchart TB
 - 중복 실행 방지: 수집기, 집계, 모니터, 인터넷 사용량이 각각 잠금 파일(`sensors.db.lock`, `sensors.db.rollup.lock`, `sysmon/sysmon.db.lock`, `netmon/netmon.db.lock`) 사용
 - 실행 계정: 수집, 웹, 집계, 모니터, 인터넷 사용량 모두 `stcollector`
 - 공통 보안 옵션: `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true` 등
-- 쓰기 가능 위치: `StateDirectory`인 `/var/lib/stcollector`만. 웹은 이 안에서 코드상 `plants/`에만 씀 (유닛으로는 더 좁히지 않음). 모니터는 `/var/lib/stcollector/sysmon`과 `/run/stcollector-sysmon`만, 인터넷 사용량은 `/var/lib/stcollector/netmon`과 `/run/stcollector-netmon`만
+- 쓰기 가능 위치: `StateDirectory`인 `/var/lib/stcollector`만. 웹은 이 안에서 코드상 `plants/`와 `control/request.json`에만 씀 (유닛으로는 더 좁히지 않음). 모니터는 `/var/lib/stcollector/sysmon`과 `/run/stcollector-sysmon`만, 인터넷 사용량은 `/var/lib/stcollector/netmon`과 `/run/stcollector-netmon`만
 
 ## 파일 위치
 
@@ -444,6 +482,7 @@ flowchart TB
 | `/var/lib/stcollector/netmon/netmon.db` | 인터넷 송수신 1분 기록과 시간별 합 | stcollector, 폴더 700 |
 | `/run/stcollector-netmon/current.json` | 인터넷 사용량 현재값 (tmpfs) | stcollector, 폴더 700 |
 | `/var/lib/stcollector/plants/plants.db` | 식물 설정 (대시보드에서 입력) | stcollector, 폴더 700 |
+| `/var/lib/stcollector/control/request.json`, `result.json` | 대시보드 → 수집기 요청과 결과 | stcollector, 폴더 700, 파일 600 |
 
 ## 보안 경계
 
@@ -489,6 +528,7 @@ flowchart LR
 | 인터넷 → RPi | 포트포워딩 없음, 웹훅 없음, `ufw` 기본 거부 | 운영 설정에 의존, 코드가 강제하지 않음 |
 | 집 안 네트워크 → 대시보드 | `ufw`, 앱의 `allowed_networks`, 웹 서비스의 `IPAddressAllow`, 비밀번호 | HTTP라서 비밀번호와 쿠키가 집 안 네트워크에서 암호화되지 않음. 쿠키에 `Secure` 적용 불가 |
 | SmartThings 허브 → `/hub/status` | `hub_status_allow`에 적은 IP만, 읽기 전용 GET, 이름·오류 문구·비밀값 없는 요약 | 로그인 없음. 허브 IP를 다른 기기가 쓰면 같은 요약을 볼 수 있음 (공유기에서 허브 IP 고정) |
+| 대시보드 → 수집기 요청 | 식물 설정 쓰기와 같은 검사, 요청 종류 두 가지만, 진행 중 거절, 최소 간격(웹과 수집기 양쪽) | 로그인한 사용자는 10분에 한 번 CLI 약 5회를 일으킬 수 있음 |
 | 대시보드 → 식물 설정 쓰기 | 로그인, `Origin` 필수·일치, `Sec-Fetch-Site`, JSON만, 4KB, 값 허용 목록 검사, 별도 파일 `plants.db`에만 씀 | 같은 계정이라 OS 권한으로는 웹도 `sensors.db`에 쓸 수 있음. 막는 것은 코드(읽기 전용 연결) |
 | 대시보드 로그인 | scrypt, IP별 5회 실패 시 5분 차단, `HttpOnly`·`SameSite=Lax` 쿠키, POST `Origin` 검사, 자체 출처만 허용하는 CSP | 로그인 전 접근 가능 범위는 로그인 화면, CSS, manifest, 아이콘 |
 | 수집기 → 기기 제어 | `ALLOWED_COMMANDS` 허용 목록 | 수집기 안의 제한. 자격증명 파일 유출 시 차단 불가 |

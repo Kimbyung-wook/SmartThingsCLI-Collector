@@ -207,3 +207,12 @@ g.hl rect{fill-opacity:.7}
 .pform .err{margin:0;color:var(--crit);font-size:13px}
 .pform .err:empty{display:none}
 .ghost.danger{color:var(--crit)}
+/* 지금 수집 (상태 탭) */
+.collect{display:grid;gap:14px;margin-top:8px}
+.collect-row{display:grid;gap:6px}
+.collect-btn{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.collect-btn .primary{margin-top:0;padding:8px 16px;min-height:40px}
+.collect-btn .primary:disabled{opacity:.45;cursor:default}
+.collect small{color:var(--ink2);font-size:12px}
+.collect .err{margin:0;color:var(--crit);font-size:13px}
+.collect .err:empty{display:none}

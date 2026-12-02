@@ -120,6 +120,18 @@ sudo du -sh /var/lib/stcollector /var/lib/stcollector/cli/.local/state
 - 공유받은 위치가 계정에 생기는 것처럼 저장소 밖의 변화로도 위치 수가 바뀜
 - 규칙 전체: [ARCHITECTURE: 위치 선택](ARCHITECTURE.md#위치-선택-collectorresolve_location-020r3)
 
+### 새 기기를 바로 반영하기
+
+- 수집기는 기기 목록을 하루에 한 번(`device_refresh_s`) 다시 읽음. 새 기기는 그때까지 이력에서 건너뜀
+- 바로 반영: 대시보드 상태 탭 "지금 수집"의 **기기 목록 새로고침**
+  - 수집기가 5초 안에 알아채 기기 목록을 다시 읽고 이력을 한 번 조회. 새 기기는 백필 범위(`backfill_days`)만큼 지난 값도 받음
+  - 약 30~40초 걸림. 10분에 한 번만 가능
+  - 결과에 새로 찾은 기기 이름과 저장한 측정값 수가 나옴. 새 기기가 없으면 SmartThings 앱에서 기기가 이 위치에 있는지, 수집 대상 capability(온습도, 조도, 재실, 스위치·전력, 공기질)가 있는지 확인
+- **측정값 지금 가져오기**: 다음 주기(최대 5분)를 기다리지 않고 이력을 한 번 조회. 1분에 한 번만 가능
+- 둘 다 진행 중이면 다른 요청을 받지 않음. 수집 서비스가 멈춰 있으면 "기다리는 중"에 머물고 10분 뒤 버려짐
+- 서비스 재시작(`sudo systemctl restart stcollector`)도 같은 효과지만 버튼을 쓰면 sudo가 필요 없음
+- 동작: [ARCHITECTURE: 대시보드 요청](ARCHITECTURE.md#대시보드-요청-controlpy)
+
 ### 공기질 측정기
 
 - 기준 기기: PV28-CW (SmartThings Edge 드라이버, 허브가 LAN으로 폴링)

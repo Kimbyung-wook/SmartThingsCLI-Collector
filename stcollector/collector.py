@@ -13,6 +13,7 @@ from .auth import ReauthRequired
 from .cli_client import SmartThingsCliClient
 from .client import SmartThingsClient
 from .config import Config, ConfigError
+from .control import KINDS as CONTROL_KINDS, POLL_S as CONTROL_POLL_S, ControlFiles
 from .db import Database, Reading
 from .transport import HttpError, TransportError
 
@@ -110,7 +111,8 @@ def device_capabilities(device: dict) -> set[str]:
 # ---- 수집기 ----------------------------------------------------------------
 class Collector:
     def __init__(
-        self, cfg: Config, client: SmartThingsClient | SmartThingsCliClient, db: Database, clock=time.time
+        self, cfg: Config, client: SmartThingsClient | SmartThingsCliClient, db: Database, clock=time.time,
+        control: ControlFiles | None = None,
     ):
         self.cfg = cfg
         self.client = client
@@ -125,6 +127,7 @@ class Collector:
         self._stop: threading.Event | None = None
         self._history_failures = 0
         self._stall_warned_ms: int | None = None
+        self.control = control  # 대시보드 요청 (control.py). None 이면 확인하지 않는다
 
     def _keep(self, row: Reading) -> bool:
         """기기별로 버릴 측정값 (같은 PM2.5 중복, 공기질 기기의 설정용 switch). air.keep_reading 참고."""
@@ -428,6 +431,39 @@ class Collector:
         cap = max(MIN_RETRY_S, float(self.cfg.history_interval_s))
         return min(cap, max(MIN_RETRY_S, previous * 2))
 
+    # ---- 대시보드 요청 -------------------------------------------------------
+    def _wait(self, stop: threading.Event, seconds: float) -> None:
+        """seconds 동안 쉬되, 대시보드 요청이 들어오면 일찍 깬다 (POLL_S 마다 파일 존재만 확인)."""
+        if self.control is None:
+            stop.wait(seconds)
+            return
+        end = self.clock() + seconds
+        while not stop.is_set():
+            left = end - self.clock()
+            if left <= 0 or self.control.has_request():
+                return
+            stop.wait(min(left, CONTROL_POLL_S))
+
+    def _take_request(self) -> dict | None:
+        if self.control is None:
+            return None
+        try:
+            req = self.control.take(self._now_ms())
+        except OSError as e:
+            log.warning("대시보드 요청을 처리하지 못했습니다: %s", e)
+            return None
+        if req:
+            log.info("대시보드 요청: %s", CONTROL_KINDS[req["kind"]]["label"])
+        return req
+
+    def _finish_request(self, req: dict | None, ok: bool, **fields) -> None:
+        if req is None:
+            return
+        try:
+            self.control.finish(req, ok, self._now_ms(), **fields)
+        except OSError as e:
+            log.warning("대시보드 요청 결과를 쓰지 못했습니다: %s", e)
+
     # ---- 메인 루프 ----------------------------------------------------------
     def run(self, stop: threading.Event) -> None:
         self._stop = stop
@@ -436,9 +472,19 @@ class Collector:
         backoff = 0.0
         while not stop.is_set():
             now = self.clock()
+            req = self._take_request()
+            # 새로 찾은 기기 비교 기준. 시작 직후(목록을 아직 안 읽음)에는 DB 에 있던 기기
+            before = {d["device_id"] for d in self.devices} or (set(self.db.device_labels()) if req else set())
+            if req:
+                if req["kind"] == "devices":
+                    next_refresh = 0.0  # 기기 목록부터 다시 읽고 이어서 이력 조회 (새 기기는 아래 백필을 탄다)
+                next_history = 0.0
+                self._next_status = {k: 0.0 for k in self._next_status}
             try:
+                refreshed = False
                 if now >= next_refresh:
                     self.refresh_devices()
+                    refreshed = True
                     if self.mode is None or self.cfg.mode == "auto":
                         self.detect_mode()
                     next_refresh = now + self.cfg.device_refresh_s
@@ -455,13 +501,18 @@ class Collector:
                 if inserted:
                     log.info("새 측정값 %d건 저장", inserted)
                 backoff = 0.0
+                new = [d.get("label") or d["device_id"] for d in self.devices if d["device_id"] not in before]
+                self._finish_request(req, True, inserted=inserted, devices=len(self.devices),
+                                     new_devices=new if refreshed else None)
             except ReauthRequired as e:
                 log.error("재인증 필요: %s — `stcollector auth` 를 실행하세요", e)
                 self.db.set_meta("auth_state", "reauth_required")
                 self.db.set_meta("last_error", str(e))
-                stop.wait(300)
+                self._finish_request(req, False, message="SmartThings 재인증이 필요합니다")
+                self._wait(stop, 300)
                 continue
-            except ConfigError:
+            except ConfigError as e:
+                self._finish_request(req, False, message=f"설정 오류: {e}")
                 raise
             except Exception as e:  # 네트워크/일시 오류: 기록하고 늦춰서 재시도 (수집 주기 이하)
                 backoff = self.retry_delay(backoff)
@@ -472,11 +523,12 @@ class Collector:
                     log.exception("수집 오류, %.0f초 후 재시도", backoff)
                 self.db.set_meta("last_error", f"{type(e).__name__}: {e}")
                 self.db.set_meta("last_error_ms", self._now_ms())
-                stop.wait(backoff)
+                self._finish_request(req, False, message=f"{type(e).__name__}: {e}")
+                self._wait(stop, backoff)
                 continue
 
             if self.mode == "history":
                 wake = next_history
             else:
                 wake = self.next_status_due()
-            stop.wait(max(1.0, min(wake, next_refresh) - self.clock()))
+            self._wait(stop, max(1.0, min(wake, next_refresh) - self.clock()))
