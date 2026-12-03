@@ -649,6 +649,110 @@ class CollectorCliTest(CliTestBase):
         self.assertEqual(len(self.fake.calls), 1)
         self.assertEqual(c.next_status_due(), NOW + 300)  # 모션 30초여도 history_interval_s 로 제한
 
+    # ---- battery: 위치 이력에 남지 않아 상태 조회로 따로 읽는다 ----
+    BATTERY_TS = "2026-12-02T12:00:00Z"
+
+    def _battery_devices(self, level=12):
+        """기기 목록(capability id)과 `--status` 상태를 함께 담은 응답. 가짜 기기 2대."""
+        temp = {"temperature": {"value": 21.0, "unit": "C", "timestamp": "2026-12-02T12:30:00Z"}}
+        battery = {"battery": {"value": level, "unit": "%", "timestamp": self.BATTERY_TS}}
+        return [
+            {"deviceId": "t1", "label": "가짜 온습도", "roomId": "r1", "components": [{"id": "main", "capabilities": [
+                {"id": "temperatureMeasurement", "status": temp}, {"id": "battery", "status": battery}]}]},
+            {"deviceId": "m1", "label": "가짜 모션", "roomId": "r1", "components": [{"id": "main", "capabilities": [
+                {"id": "motionSensor", "status": {}}]}]},
+        ]
+
+    def _battery_collector(self, now, *device_responses):
+        self.fake.routes["devices"] = list(device_responses)
+        cfg = self.cfg()
+        client = SmartThingsCliClient(cfg, runner=self.fake, sleep=self.sleeps.append, clock=lambda: now[0])
+        c = Collector(cfg, client, self.db, clock=lambda: now[0])
+        c.refresh_devices()
+        return c
+
+    def _battery_rows(self):
+        return [tuple(r) for r in self.db.conn.execute(
+            "SELECT device_id, capability, value_num, source FROM readings WHERE attribute='battery'")]
+
+    def status_calls(self):
+        return [a for a in self.fake.named("devices") if "--status" in a]
+
+    def test_battery_sweep_uses_one_status_call_and_waits_six_hours(self):
+        now = [NOW]
+        c = self._battery_collector(now, self._battery_devices())
+        self.assertEqual(c.poll_status_sweep(), 1)
+        self.assertEqual(self._battery_rows(), [("t1", "battery", 12.0, "status")])
+        # 같은 응답의 온도는 위치 이력이 맡으므로 저장하지 않는다
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 1)
+        self.assertEqual(len(self.status_calls()), 1)
+        self.assertEqual(option(self.status_calls()[0], "--location"), LOC)
+        self.assertEqual(self.fake.named("devices:status"), [])  # 기기별 호출 없음
+
+        now[0] += 21599
+        self.assertEqual(c.poll_status_sweep(), 0)
+        self.assertEqual(len(self.status_calls()), 1)
+        now[0] += 1
+        self.assertEqual(c.poll_status_sweep(), 0)  # 같은 timestamp 는 기본 키에서 걸러진다
+        self.assertEqual(len(self.status_calls()), 2)
+        self.assertEqual(len(self._battery_rows()), 1)
+
+    def test_battery_sweep_interval_follows_config(self):
+        now = [NOW]
+        self.fake.routes["devices"] = [self._battery_devices()]
+        cfg = self.cfg(status_intervals={"battery": 7200})
+        c = Collector(cfg, SmartThingsCliClient(cfg, runner=self.fake, clock=lambda: now[0]), self.db,
+                      clock=lambda: now[0])
+        c.refresh_devices()
+        self.assertEqual(c.sweep_interval(), 7200)
+
+    def test_battery_sweep_failure_is_logged_and_retried_later(self):
+        now = [NOW]
+        c = self._battery_collector(now, self._battery_devices(),
+                                    (1, "", "Request to API failed with status 500"))
+        with self.assertLogs("stcollector.collector", "WARNING") as logs:
+            self.assertEqual(c.poll_status_sweep(), 0)
+        self.assertIn("배터리", logs.output[0])
+        self.assertEqual(c._next_sweep, NOW + 3600)
+        self.assertEqual(len(self.status_calls()), 2)  # 서버 오류는 클라이언트가 한 번 재시도
+        self.assertEqual(c.poll_status_sweep(), 0)  # 1시간 전에는 다시 부르지 않는다
+        self.assertEqual(len(self.status_calls()), 2)
+
+    def test_battery_sweep_skips_when_no_battery_device(self):
+        c = self.collector()  # DEVICES 에는 battery 기기가 없다
+        self.assertEqual(c.poll_status_sweep(), 0)
+        self.assertEqual(self.status_calls(), [])
+
+    def test_run_loop_reads_battery_after_history(self):
+        now = [NOW]
+        c = self._battery_collector(now, self._battery_devices())
+        self.fake.add("locations:history", [ev(NOW_MS - 1000)])
+        stop = threading.Event()
+        original = c.poll_status_sweep
+
+        def sweep_then_stop():
+            n = original()
+            stop.set()
+            return n
+
+        c.poll_status_sweep = sweep_then_stop
+        c.run(stop)
+        self.assertEqual(len(self._battery_rows()), 1)
+        self.assertEqual(len(self.history_calls()), 2)  # 방식 감지 1회 + 이력 1회
+        self.assertEqual(self.db.get_meta("status_sweep_ms"), str(NOW_MS))
+
+    def test_swept_battery_reaches_dashboard_warning(self):
+        from stcollector.web import api
+
+        now = [NOW]
+        c = self._battery_collector(now, self._battery_devices(level=12))
+        c.poll_status_sweep()
+        ctx = api.Context(self.db.conn, NOW_MS, self.tmp / "sensors.db")
+        batteries = api._batteries(ctx)
+        self.assertEqual([(b["device_id"], b["level"]) for b in batteries], [("t1", 12)])
+        texts = [a["text"] for a in api.alerts(ctx, disk={"free": 10**12}, batteries=batteries)]
+        self.assertTrue(any("배터리 12%" in t for t in texts), texts)
+
     def test_run_loop_records_reauth_state(self):
         self.fake.add("locations:history", (1, "", "Request failed with status code 401"))
         c = self.collector(mode="history")

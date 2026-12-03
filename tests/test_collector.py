@@ -135,6 +135,8 @@ class RunLoopTest(CollectorTest):
         import threading
 
         self.http.add("GET", "/v1/history/devices", {"items": [ev(NOW_MS - 1000)], "_links": {}})
+        self.http.add("GET", "/v1/devices/t1/status", {"components": {"main": {"battery": {
+            "battery": {"value": 80, "unit": "%", "timestamp": "2026-12-02T12:00:00Z"}}}}})
         c = self._collector()
         stop = threading.Event()
         original = c.poll_history
@@ -149,6 +151,9 @@ class RunLoopTest(CollectorTest):
         self.assertEqual(c.mode, "history")
         self.assertEqual(self.db.get_meta("auth_state"), "ok")
         self.assertEqual(self.db.get_meta("last_ok_ms"), str(NOW_MS))
+        # OAuth 방식도 battery 는 상태 조회로 따로 읽는다 (battery 기기만)
+        rows = self.db.conn.execute("SELECT value_num, source FROM readings WHERE attribute='battery'").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(80.0, "status")])
 
 
 class IntervalReportTest(TempDirMixin, unittest.TestCase):

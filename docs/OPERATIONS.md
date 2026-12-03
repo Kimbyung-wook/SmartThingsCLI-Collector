@@ -48,11 +48,13 @@ journalctl -u stcollector-netmon -n 20 --no-pager
 ### 수집 상태
 
 ```bash
-sudo -u stcollector sqlite3 /var/lib/stcollector/sensors.db "select key, value from meta where key in ('mode','auth_state','last_ok_ms','last_error','rollup_finished_ms')"
+sudo -u stcollector sqlite3 /var/lib/stcollector/sensors.db "select key, value from meta where key in ('mode','auth_state','last_ok_ms','last_error','rollup_finished_ms','status_sweep_ms')"
 ```
 
 - `auth_state` 정상값: `ok`
 - 시각 값: UTC epoch 밀리초
+- `status_sweep_ms`: 배터리를 마지막으로 읽은 시각. 위치 이력에 battery가 남지 않아 수집 서비스 시작 직후와 이후 6시간(`[collect.status_interval_s] battery`)마다 `devices --status` 1회로 따로 읽음. 실패하면 수집 로그에 "배터리 상태 조회 실패" 경고, 1시간 뒤 재시도
+- 배터리 저장 확인: `sudo -u stcollector sqlite3 /var/lib/stcollector/sensors.db "select count(*), max(ts_ms) from readings where attribute='battery'"`
 
 ### 전압
 
@@ -129,7 +131,7 @@ sudo du -sh /var/lib/stcollector /var/lib/stcollector/cli/.local/state
   - 결과에 새로 찾은 기기 이름과 저장한 측정값 수가 나옴
   - 새 기기는 바로 요약 방 카드, 공기질 현재값, 상태 탭 센서 목록에 나옴(상태 탭에 "첫 집계 전" 표시). 추세·공기질 차트는 첫 집계(매시 2분) 뒤에 나옴
   - 새 기기가 없으면 SmartThings 앱에서 기기가 이 위치에 있는지, 수집 대상 capability(온습도, 조도, 재실, 스위치·전력, 공기질)가 있는지 확인
-- **측정값 지금 가져오기**: 다음 주기(최대 5분)를 기다리지 않고 이력을 한 번 조회. 1분에 한 번만 가능
+- **측정값 지금 가져오기**: 다음 주기(최대 5분)를 기다리지 않고 이력을 한 번 조회. 1분에 한 번만 가능. 배터리는 6시간 주기 그대로(다시 읽으려면 서비스 재시작)
 - 둘 다 진행 중이면 다른 요청을 받지 않음. 수집 서비스가 멈춰 있으면 "기다리는 중"에 머물고 10분 뒤 버려짐
 - 서비스 재시작(`sudo systemctl restart stcollector`)도 같은 효과지만 버튼을 쓰면 sudo가 필요 없음
 - 동작: [ARCHITECTURE: 대시보드 요청](ARCHITECTURE.md#대시보드-요청-controlpy)
@@ -300,6 +302,7 @@ sudo systemctl restart stcollector stcollector-web stcollector-sysmon stcollecto
 | `smartthings logout` 동작 | 재로그인 때 확인 |
 | SmartThings 앱의 수집 이상 열림 알림 | 수집 이상이 생겼을 때 앱 알림 확인 |
 | 공기질 측정기(PV28-CW)의 이벤트가 실제 이력에 남는지, 공기질 탭 표시 | 공기질 기능 배포 뒤 대시보드 공기질 탭과 수집 로그 |
+| 배터리 저장 (위치 이력에 없어 상태로 읽는 방식, 배포 전) | 배포 뒤 몇 분 안에 위 [수집 상태](#수집-상태)의 배터리 저장 확인 명령, 상태 탭 배터리 칸과 배터리 부족 경고 |
 | CLI 자체 로그의 크기와 microSD 쓰기량 | 위 [디스크](#디스크) 명령 |
 | 실제 데이터로 본 대시보드와 첫 집계, RPi 응답 속도 | M2~M4 완료 기준 ([PLAN §11](../PLAN.md#11-단계별-진행)) |
 | DB 전체 건수 | 서비스 계정 권한이 필요해 2026-11-22 점검에서 읽지 못함. `sudo -u stcollector sqlite3`로 조회 |

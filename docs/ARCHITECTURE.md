@@ -88,6 +88,7 @@ flowchart LR
 | 이력 방식 (OAuth) | 기기마다 이력 조회 |
 | 상태 방식 (CLI) | `devices --status` 1회로 전 기기 조회, `history_interval_s`보다 자주 읽지 않음 |
 | 상태 방식 (OAuth) | 기기별로 `status_interval_s` 주기에 맞춰 조회 |
+| 배터리 (이력 방식) | 위치 이력에 battery 이벤트가 남지 않아(RPi 실측 2026-12-02: 값이 바뀌어도 0건) 이력 주기 끝에 상태로 따로 읽음. 주기는 `status_interval_s.battery`(기본 21600초, 6시간), 수집 서비스 시작 직후 1회. CLI는 `devices --status` 1회로 전 기기, OAuth는 battery 기기만 기기별 조회. battery 값만 `source='status'`로 저장하고 시각은 상태의 `timestamp`라 값이 그대로면 기본 키로 버림. 끝나면 `meta.status_sweep_ms` 기록. 실패하면 경고 로그만 남기고 1시간 뒤 재시도(이력 수집은 성공으로 둠) |
 | 저장 | `INSERT OR IGNORE`로 삽입, `readings` 기본 키가 같으면 버림. 그 전에 공기질 기기의 중복·설정값을 버림 (아래 [공기질 항목](#공기질-항목-airpy)) |
 
 #### 수집 한 주기

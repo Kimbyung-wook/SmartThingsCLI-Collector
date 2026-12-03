@@ -51,6 +51,8 @@ backfill_days = 7
 device_refresh_s = 86400
 
 # status 방식일 때 capability별 조회 주기(초). M1 보고 간격 리포트를 보고 조정한다.
+# battery 는 이력 방식에서도 이 주기로 상태를 따로 읽는다 (위치 이력에 battery 이벤트가 남지 않음).
+# CLI 는 `devices --status` 1회로 전 기기를 읽으므로 주기를 짧게 하면 CLI 실행(약 6초)이 그만큼 늘어난다.
 [collect.status_interval_s]
 temperatureMeasurement = 300
 relativeHumidityMeasurement = 300

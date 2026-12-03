@@ -31,6 +31,11 @@ HISTORY_FALLBACK_AFTER = 2
 # 이력 커서가 이 시간 동안 그대로이고 새 측정값도 없으면 정체로 보고 경고한다.
 # 조용한 밤에도 스마트플러그가 수 분마다 보고하므로 1시간 무소식은 이상 신호다.
 HISTORY_STALL_WARN_MS = 60 * 60 * 1000
+# 위치 이력에 이벤트가 남지 않는 capability. 이력 방식에서도 상태 조회로 따로 읽는다.
+# RPi 실측(2026-12-02): battery 는 값이 바뀌어도 위치 이력에 한 건도 없었다.
+STATUS_SWEEP_CAPABILITIES = ("battery",)
+# 상태 일괄 조회가 실패하면 이 간격(또는 그 주기 중 짧은 쪽) 뒤에 다시 시도한다.
+STATUS_SWEEP_RETRY_S = 3600
 
 
 # ---- 값 변환 ---------------------------------------------------------------
@@ -124,6 +129,7 @@ class Collector:
         self._caps_of: list | None = None
         self.mode: str | None = None if cfg.mode == "auto" else cfg.mode
         self._next_status: dict[str, float] = {}
+        self._next_sweep = 0.0  # 이력 방식에서 battery 등을 상태 조회로 읽을 다음 시각
         self._stop: threading.Event | None = None
         self._history_failures = 0
         self._stall_warned_ms: int | None = None
@@ -385,6 +391,48 @@ class Collector:
     def next_status_due(self) -> float:
         return min(self._next_status.values(), default=self.clock())
 
+    def _sweep_attributes(self) -> dict[str, list[str]]:
+        return {c: self.cfg.attributes[c] for c in STATUS_SWEEP_CAPABILITIES if c in self.cfg.attributes}
+
+    def sweep_interval(self) -> int:
+        caps = self._sweep_attributes()
+        return max(self.cfg.history_interval_s, min((self.cfg.status_intervals.get(c, 21600) for c in caps),
+                                                    default=21600))
+
+    def poll_status_sweep(self) -> int:
+        """이력 방식에서 위치 이력에 남지 않는 값(battery)을 상태 조회로 읽는다.
+
+        CLI 는 `devices --status` 1회로 전 기기를 읽고(기기 목록 조회와 같은 명령), 대상 capability 만
+        저장한다. 주기는 `status_interval_s` 의 해당 값(battery 기본 6시간)이다. 상태의 timestamp 를
+        시각으로 저장하므로 값이 그대로면 기본 키에서 중복으로 걸러진다.
+        실패해도 이력 수집은 성공으로 두고, 경고만 남긴 뒤 나중에 다시 시도한다.
+        """
+        attrs = self._sweep_attributes()
+        targets = [d["device_id"] for d in self.devices if d["capabilities"] & attrs.keys()]
+        now = self.clock()
+        if not targets or now < self._next_sweep:
+            return 0
+        interval = self.sweep_interval()
+        try:
+            if self._uses_cli():
+                statuses = self.client.device_statuses(self.location_id, targets)
+            else:
+                statuses = {did: self.client.device_status(did) for did in targets}
+        except ReauthRequired:
+            raise
+        except Exception as e:
+            retry = max(self.cfg.history_interval_s, min(interval, STATUS_SWEEP_RETRY_S))
+            self._next_sweep = now + retry
+            log.warning("배터리 상태 조회 실패, %.0f초 뒤 다시 시도: %s: %s", retry, type(e).__name__, e)
+            return 0
+        total = 0
+        for device_id, status in statuses.items():
+            total += self.db.insert_readings(r for r in status_to_rows(device_id, status, attrs) if self._keep(r))
+        self._next_sweep = now + interval
+        self.db.set_meta("status_sweep_ms", self._now_ms())
+        log.info("배터리 상태 조회: 기기 %d대 중 %d대 응답, 새 값 %d건", len(targets), len(statuses), total)
+        return total
+
     # ---- 이력 조회 실패 대응 ---------------------------------------------------
     def poll_history_or_fallback(self) -> int:
         """이력을 읽는다. 실패하면 실패 상태를 기록하고, 이어지면 현재값을 임시 수집한 뒤 다시 올린다.
@@ -492,6 +540,7 @@ class Collector:
                 inserted = 0
                 if self.mode == "history" and now >= next_history:
                     inserted = self.poll_history_or_fallback()
+                    inserted += self.poll_status_sweep()
                     next_history = now + self.cfg.history_interval_s
                 elif self.mode == "status":
                     inserted = self.poll_status_due()
