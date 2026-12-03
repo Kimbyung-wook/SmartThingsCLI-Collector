@@ -15,7 +15,6 @@
 | 버전별 변경 내역 | [CHANGELOG](../CHANGELOG.md) |
 | 전압 부족 시험 결과, 전원 운영 설정 되돌리기 | [POWER_TEST](POWER_TEST.md) |
 | SmartThings 앱에서 RPi 상태 보기, 허브 드라이버 설치 | [edge-driver/README](../edge-driver/README.md) |
-| 카메라 RPi로 집 안 홈캠 만들기 (설계, 미구현) | [CAMERA_PLAN](CAMERA_PLAN.md) |
 
 ## 내용이 겹칠 때 기준
 
