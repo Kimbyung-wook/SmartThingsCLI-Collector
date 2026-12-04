@@ -1,0 +1,50 @@
+# doc-sync 설정. 이 파일이 있는 폴더 기준으로 경로를 읽는다.
+# 필요 없는 절은 지우면 그 점검을 건너뛴다.
+
+[project]
+root = "."                 # 저장소 루트(이 파일 기준 상대 경로, ~·환경 변수 가능)
+language = "ko"            # 출력 언어: ko | en
+default_role = "PM"        # 아래 roles에 안 걸린 파일의 담당
+
+# 파일 ↔ 담당 역할. 위에서부터 첫 일치. glob의 *는 /도 넘는다(예: "*.md"는 모든 .md).
+# 좁은 규칙을 넓은 규칙보다 위에 둔다.
+[[roles]]
+role = "문서"
+globs = ["*.md", "docs/*"]
+
+[[roles]]
+role = "대시보드"
+globs = ["stcollector/web/*", "stcollector/plants.py", "tests/test_web*", "tests/test_plants.py", "tests/test_live_index.py", "tools/*"]
+
+[[roles]]
+role = "드라이버"
+globs = ["edge-driver/*"]
+
+[[roles]]
+role = "수집기"
+globs = ["stcollector/*", "tests/*", "deploy/*", "config.example.toml"]
+
+# 변경 기록: 미출시 절의 미반영 줄을 센다
+[changelog]
+path = "CHANGELOG.md"
+unreleased_heading = "미출시"     # "## 미출시" 절
+todo_suffix = "반영: ☐"           # 이것으로 끝나는 "- [" 줄이 미반영
+item_prefix = "- ["
+
+# 요구사항 문서: 이 프로젝트는 REQ 식별자 표가 없어 점검하지 않음(진행 단계는 PLAN.md §11)
+
+# 확인 기록 대조는 [requirements]가 있어야 해서 끔. docs/VERIFY_LOG.md는 손으로 쌓는 기록으로만 씀
+# 기록의 '대상' 칸 이름: RPI(수집 RPi), HUB(SmartThings 허브), PHONE(스마트폰), PC(개발 PC)
+
+# 프로젝트 생성 도구의 검사 명령(종료 코드 0 = 최신). {python} = 지금 Python
+# [[generated]]
+# name = "gen_docs"
+# command = ["{python}", "tools/gen_docs.py", "--check"]
+# timeout = 120
+
+# 집계 문서: 패턴의 첫 그룹 날짜가 마지막 커밋보다 오래되면 주의
+# [[aggregates]]
+# name = "작업 시간 집계"
+# path = "docs/WORK_TIME.md"
+# pattern = '(\d{4}-\d{2}-\d{2})\s*집계'
+# required = false                # true면 파일이 없을 때도 주의
