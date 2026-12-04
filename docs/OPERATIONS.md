@@ -185,6 +185,44 @@ sudo -u stcollector cat /run/stcollector-netmon/current.json
 - 설정 파일에 넣을 것은 없음
 - 계산 방법, 주 조명 종류별 계수, 목표 범위의 근거: [PLANTS](PLANTS.md)
 
+### 방화벽
+
+- 2026-12-04부터 켬. 그 전에는 처음 설정 때 `ufw enable`이 적용되지 않아 꺼져 있었음
+- 기본 정책: 들어오는 연결 거부, 나가는 연결 허용
+- 허용 규칙
+
+| 포트 | 출발지 | 용도 |
+|---|---|---|
+| 22/tcp | 집 안 대역 | SSH |
+| 8080/tcp | 집 안 대역 | 대시보드, 허브의 `/hub/status` |
+| 8443/tcp | 집 안 대역 | 홈캠 웹 (HTTPS) |
+| 8081/tcp | 집 안 대역 | 홈캠 허브용 |
+| 출발 포트 1900/udp | 공유기 | 인터넷 사용량의 SSDP 응답 |
+
+```bash
+sudo ufw status verbose
+```
+
+- 규칙 변경은 이 프로젝트가 맡음 (홈캠 쪽은 규칙을 바꾸지 않기로 함). `ufw reset`, `disable`, 기본 정책 변경 금지
+- 커널 로그의 `UFW BLOCK` 중 공유기의 IGMP 질의(`PROTO=2`)는 정상
+
+### 같은 RPi의 홈캠
+
+- 2026-12-04 사용자 결정으로 홈캠 서버(별도 프로젝트 `iot_smartphone`)를 같은 RPi에 설치
+- 홈캠이 쓰는 것: 계정 `homecam`, `/opt/homecam`, `/etc/homecam`, `homecam.service`(메모리 상한 96M), 포트 8443·8081
+- 홈캠 로그는 별도 네임스페이스(메모리 16MB). 전역 `journald.conf.d/size.conf`는 이 프로젝트 것 그대로
+
+```bash
+journalctl --namespace=homecam -n 50 --no-pager
+```
+
+- 수집이 밀리는지 보는 기준 (하나라도 해당하면 홈캠 쪽과 조정)
+  - CLI 1회 15초 초과 (평소 약 6초)
+  - 측정값 저장 간격 10분 초과 (평소 5분)
+  - 전압 부족 1회 이상 (`vcgencmd get_throttled`, 상태 탭 이벤트)
+  - `free -m`의 available 150MB 미만
+- 코어 수·클럭을 올리는 결정, 부팅 설정 변경, 전원 시험은 이 프로젝트가 맡음. 절차와 근거: [POWER_TEST](POWER_TEST.md)
+
 ### 설정 바꾸기
 
 ```bash

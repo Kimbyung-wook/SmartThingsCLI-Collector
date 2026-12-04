@@ -507,7 +507,8 @@ flowchart LR
         router["집 공유기<br/>192.168.0.1"]
     end
     subgraph rpi["Raspberry Pi"]
-        fw["ufw 기본 거부<br/>집 안 대역의 22, 8080만 허용"]
+        fw["ufw 기본 거부<br/>집 안 대역의 22, 8080, 8443·8081(홈캠)<br/>공유기의 UPnP 응답"]
+        homecam["homecam 계정<br/>홈캠 서버 (별도 프로젝트)"]
         subgraph account["stcollector 계정, systemd 보안 옵션"]
             web["웹<br/>allowed_networks, IPAddressAllow, 비밀번호"]
             collector["수집기<br/>ALLOWED_COMMANDS 읽기 명령만"]
@@ -523,6 +524,7 @@ flowchart LR
     pc --> fw
     hub -->|"GET /hub/status만"| fw
     fw --> web
+    fw -->|"8443, 8081"| homecam
     web -->|"읽기 전용"| db
     collector --> db
     rollup --> db
@@ -534,6 +536,7 @@ flowchart LR
 | 경계 | 막는 수단 | 한계 |
 |---|---|---|
 | 인터넷 → RPi | 포트포워딩 없음, 웹훅 없음, `ufw` 기본 거부 | 운영 설정에 의존, 코드가 강제하지 않음 |
+| 집 안 네트워크 → 홈캠 (8443, 8081) | `ufw` 집 안 대역만. 그 밖의 보호는 홈캠 프로젝트가 맡음 | 센서 쪽 코드 밖. 같은 RPi의 CPU·메모리·전원을 나눠 씀 ([OPERATIONS: 같은 RPi의 홈캠](OPERATIONS.md#같은-rpi의-홈캠)) |
 | 집 안 네트워크 → 대시보드 | `ufw`, 앱의 `allowed_networks`, 웹 서비스의 `IPAddressAllow`, 비밀번호 | HTTP라서 비밀번호와 쿠키가 집 안 네트워크에서 암호화되지 않음. 쿠키에 `Secure` 적용 불가 |
 | SmartThings 허브 → `/hub/status` | `hub_status_allow`에 적은 IP만, 읽기 전용 GET, 이름·오류 문구·비밀값 없는 요약 | 로그인 없음. 허브 IP를 다른 기기가 쓰면 같은 요약을 볼 수 있음 (공유기에서 허브 IP 고정) |
 | 대시보드 → 수집기 요청 | 식물 설정 쓰기와 같은 검사, 요청 종류 두 가지만, 진행 중 거절, 최소 간격(웹과 수집기 양쪽) | 로그인한 사용자는 10분에 한 번 CLI 약 5회를 일으킬 수 있음 |

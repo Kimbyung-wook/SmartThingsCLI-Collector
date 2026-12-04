@@ -81,6 +81,8 @@
    sudo ufw default deny incoming && sudo ufw default allow outgoing && sudo ufw allow from 192.168.0.0/24 to any port 22 proto tcp && sudo ufw enable
    ```
 
+   - 확인: `sudo ufw status`가 `Status: active`이고 22 규칙이 보여야 함. 운영 RPi는 이 명령이 중간에 멈춰 2026-12-04까지 방화벽이 꺼져 있었음
+
 6. microSD 쓰기를 줄이기 위한 로그 용량 제한: `/etc/systemd/journald.conf` 의 `[Journal]` 섹션에 `SystemMaxUse=64M` 추가 후 `sudo systemctl restart systemd-journald` 실행
 7. 운영 설정(BT·Wi-Fi 끔, 900MHz, 1코어) 적용 후 재부팅
 
