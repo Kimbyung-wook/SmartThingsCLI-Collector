@@ -8,3 +8,6 @@ token.json
 data/
 __pycache__/
 *.pyc
+
+# Archify 다이어그램 산출물 (로컬 전용)
+.archify/
