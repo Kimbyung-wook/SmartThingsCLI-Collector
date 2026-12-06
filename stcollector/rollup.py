@@ -13,6 +13,7 @@ from __future__ import annotations
 import bisect
 import logging
 import math
+import sqlite3
 import time
 from collections import defaultdict
 from collections.abc import Iterator
@@ -194,21 +195,133 @@ def _occupancy_series(primary: dict[tuple[str, str], Series]) -> list[Series]:
     return list(chosen.values())
 
 
-def lux_pairs(conn, primary: dict[tuple[str, str], Series]) -> list[tuple[Series, Series]]:
-    """재실 센서와 조도 센서 짝. 같은 기기를 먼저, 없으면 같은 방의 첫 조도 센서."""
-    rooms = {r[0]: r[1] for r in conn.execute("SELECT device_id, room_id FROM devices")}
+OPEN_END_MS = 1 << 62  # 끝나지 않은 기간의 끝
+
+
+def ceil_hour(ms: int) -> int:
+    return -(-ms // HOUR_MS) * HOUR_MS
+
+
+class RoomHistory:
+    """기기별 방 이력(device_rooms)을 기간 목록으로 읽는다. 대시보드의 방 단위 화면과 재실↔조도 짝이 쓴다.
+
+    - 기간: (시작, 끝, 장소, 방 있음). 끝은 같은 기기 다음 기간의 시작, 마지막은 OPEN_END_MS.
+    - 경계 규칙: 시간 칸은 칸 시작 시각의 방에 속한다. 그래서 이동 시각을 다음 정시로 올려 기간을 나눈다
+      (14:30 이동 → 14시 칸은 이전 방, 15시 칸부터 새 방). 같은 시간 안의 여러 이동은 마지막 것만 남는다.
+    - 장소 이름은 방 ID 의 지금 이름(devices, 없으면 이력의 마지막 이름)이다. 방 이름을 바꿔도 한 방으로 이어진다.
+      방이 없는 기기는 기기 이름.
+    - device_rooms 표가 없거나(수집기 갱신 전) 기기 행이 없으면 devices 의 현재 방을 처음부터의 방으로 본다.
+    """
+
+    def __init__(self, conn):
+        self.current: dict[str, tuple] = {}
+        for r in conn.execute("SELECT device_id, room_id, room_name, label FROM devices"):
+            self.current[r[0]] = (r[1], r[2], r[3] or r[0])
+        try:
+            rows = conn.execute(
+                "SELECT device_id, from_ms, room_id, room_name FROM device_rooms ORDER BY device_id, from_ms"
+            ).fetchall()
+        except sqlite3.OperationalError:  # 표가 아직 없다
+            rows = []
+        self.names: dict[str, str] = {}
+        for r in rows:
+            if r[2] is not None and r[3]:
+                self.names[r[2]] = r[3]
+        for room_id, room_name, _ in self.current.values():
+            if room_id is not None and room_name:
+                self.names[room_id] = room_name
+        raw: dict[str, list] = defaultdict(list)
+        for r in rows:
+            raw[r[0]].append((r[1], r[2], r[3]))
+        self._periods = {dev: self._build(dev, items) for dev, items in raw.items()}
+
+    def _place(self, device_id: str, room_id, room_name) -> tuple[str, bool]:
+        if room_id is not None:
+            return self.names.get(room_id) or room_name or room_id, True
+        if room_name:
+            return room_name, True
+        cur = self.current.get(device_id)
+        return (cur[2] if cur else device_id), False
+
+    def _build(self, device_id: str, items) -> list[tuple[int, int, str, bool]]:
+        starts: list[tuple[int, str, bool]] = []
+        for i, (from_ms, room_id, room_name) in enumerate(items):
+            start = 0 if i == 0 else ceil_hour(from_ms)
+            place, has_room = self._place(device_id, room_id, room_name)
+            while starts and starts[-1][0] >= start:
+                starts.pop()  # 같은 시간 안에서 다시 옮김
+            if starts and starts[-1][1] == place:
+                continue
+            starts.append((start, place, has_room))
+        starts[0] = (0, *starts[0][1:])
+        ends = [s[0] for s in starts[1:]] + [OPEN_END_MS]
+        return [(a, b, place, has_room) for (a, place, has_room), b in zip(starts, ends)]
+
+    def periods(self, device_id: str) -> list[tuple[int, int, str, bool]]:
+        found = self._periods.get(device_id)
+        if found:
+            return found
+        cur = self.current.get(device_id)
+        place, has_room = self._place(device_id, *(cur[:2] if cur else (None, None)))
+        return [(0, OPEN_END_MS, place, has_room)]
+
+    def overlapping(self, device_id: str, start: int, end: int) -> list[tuple[int, int, str, bool]]:
+        """[start, end) 와 겹치는 기간을 그 범위로 잘라서."""
+        return [(max(a, start), min(b, end), place, has_room) for a, b, place, has_room in self.periods(device_id)
+                if a < end and b > start]
+
+    def place_at(self, device_id: str, ms: int) -> str:
+        for a, b, place, _ in self.periods(device_id):
+            if a <= ms < b:
+                return place
+        return self.periods(device_id)[-1][2]
+
+    def places(self, device_ids) -> set[str]:
+        return {p[2] for d in device_ids for p in self.periods(d)}
+
+
+def _subtract(pieces: list[tuple[int, int]], a: int, b: int) -> list[tuple[int, int]]:
+    out = []
+    for x, y in pieces:
+        if b <= x or a >= y:
+            out.append((x, y))
+            continue
+        if x < a:
+            out.append((x, a))
+        if b < y:
+            out.append((b, y))
+    return out
+
+
+def lux_pairs(conn, primary: dict[tuple[str, str], Series],
+              history: RoomHistory | None = None) -> dict[Series, list[tuple[Series, list[tuple[int, int]]]]]:
+    """재실 센서마다 짝인 조도 센서와 짝인 기간(정시 경계).
+
+    같은 기기의 조도를 먼저(전 기간), 없으면 그 시점에 같은 방에 있던 조도 센서 중 기기 ID 순 첫째.
+    짝이 없는 재실 센서도 빈 목록으로 담는다 (다시 계산할 때 지난 짝 행을 지우도록).
+    """
+    history = history or RoomHistory(conn)
     lux_by_id = {d: s for (d, a), s in primary.items() if a == "illuminance"}
-    pairs = []
+    pairs: dict[Series, list[tuple[Series, list[tuple[int, int]]]]] = {}
     for occ in _occupancy_series(primary):
-        match = lux_by_id.get(occ.device_id)
-        room = rooms.get(occ.device_id)
-        if match is None and room:
+        same = lux_by_id.get(occ.device_id)
+        if same is not None:
+            pairs[occ] = [(same, [(0, OPEN_END_MS)])]
+            continue
+        windows: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for a, b, place, has_room in history.periods(occ.device_id):
+            if not has_room:
+                continue
+            left = [(a, b)]
             for dev_id in sorted(lux_by_id):
-                if rooms.get(dev_id) == room:
-                    match = lux_by_id[dev_id]
-                    break
-        if match is not None:
-            pairs.append((occ, match))
+                for la, lb, lplace, lroom in history.overlapping(dev_id, a, b):
+                    if not lroom or lplace != place:
+                        continue
+                    for x, y in left:
+                        if max(x, la) < min(y, lb):
+                            windows[dev_id].append((max(x, la), min(y, lb)))
+                    left = _subtract(left, la, lb)
+        pairs[occ] = [(lux_by_id[d], _merge(w)) for d, w in sorted(windows.items())]
     return pairs
 
 
@@ -417,40 +530,49 @@ def _apply_retention(db, settings: RollupSettings, now_ms: int) -> int:
     return deleted
 
 
+def _pair_seconds(conn, occ: Series, lux: Series, a: int, b: int, settings: RollupSettings) -> dict:
+    occupied = [(st, en) for st, en, v, _ in iter_segments(conn, occ, a, b, settings.hold_ms(occ.attribute)) if v > 0]
+    lux_segs = list(iter_segments(conn, lux, a, b, settings.hold_ms(lux.attribute)))
+    seconds: dict[tuple[int, int], int] = defaultdict(int)
+    j = 0
+    for st, en in occupied:
+        while j < len(lux_segs) and lux_segs[j][1] <= st:
+            j += 1
+        k = j
+        while k < len(lux_segs) and lux_segs[k][0] < en:
+            t, stop = max(st, lux_segs[k][0]), min(en, lux_segs[k][1])
+            bin_no = lux_bin(lux_segs[k][2])
+            while t < stop:
+                hour = t - t % HOUR_MS
+                piece = min(stop, hour + HOUR_MS)
+                seconds[(hour, bin_no)] += piece - t
+                t = piece
+            k += 1
+    return seconds
+
+
 def _rollup_pairs(conn, pairs, touched: dict[tuple[str, str], list], settings: RollupSettings) -> None:
-    for occ, lux in pairs:
-        ranges = _merge(touched.get((occ.device_id, occ.attribute), [])
-                        + touched.get((lux.device_id, lux.attribute), []))
+    """재실 중 조도(lux_occ_hour). 재실 센서마다, 자신이나 짝 조도 센서가 바뀐 범위를 짝 기간별로 다시 쓴다."""
+    for occ, matches in pairs.items():
+        keys = [(occ.device_id, occ.attribute)] + [(lux.device_id, lux.attribute) for lux, _ in matches]
+        ranges = _merge([r for k in keys for r in touched.get(k, [])])
         if not ranges:
             continue
         rows = []
-        hold_occ, hold_lux = settings.hold_ms(occ.attribute), settings.hold_ms(lux.attribute)
         for a, b in ranges:
-            occupied = [(st, en) for st, en, v, _ in iter_segments(conn, occ, a, b, hold_occ) if v > 0]
-            lux_segs = list(iter_segments(conn, lux, a, b, hold_lux))
-            seconds: dict[tuple[int, int], int] = defaultdict(int)
-            j = 0
-            for st, en in occupied:
-                while j < len(lux_segs) and lux_segs[j][1] <= st:
-                    j += 1
-                k = j
-                while k < len(lux_segs) and lux_segs[k][0] < en:
-                    t, stop = max(st, lux_segs[k][0]), min(en, lux_segs[k][1])
-                    bin_no = lux_bin(lux_segs[k][2])
-                    while t < stop:
-                        hour = t - t % HOUR_MS
-                        piece = min(stop, hour + HOUR_MS)
-                        seconds[(hour, bin_no)] += piece - t
-                        t = piece
-                    k += 1
-            rows.extend((occ.device_id, lux.device_id, h, bin_no, ms / 1000)
-                        for (h, bin_no), ms in seconds.items())
+            for lux, windows in matches:
+                for wa, wb in windows:
+                    x, y = max(a, wa), min(b, wb)
+                    if x >= y:
+                        continue
+                    seconds = _pair_seconds(conn, occ, lux, x, y, settings)
+                    rows.extend((occ.device_id, lux.device_id, h, bin_no, ms / 1000)
+                                for (h, bin_no), ms in seconds.items())
         with conn:
-            for a, b in ranges:
+            for a, b in ranges:  # 그 범위의 이 재실 센서 행은 짝과 무관하게 지운다 (짝이 바뀌었을 수 있다)
                 conn.execute(
-                    "DELETE FROM lux_occ_hour WHERE occ_device_id=? AND lux_device_id=? "
-                    "AND bucket_start>=? AND bucket_start<?",
-                    (occ.device_id, lux.device_id, a, b),
+                    "DELETE FROM lux_occ_hour WHERE occ_device_id=? AND bucket_start>=? AND bucket_start<?",
+                    (occ.device_id, a, b),
                 )
             conn.executemany(
                 "INSERT INTO lux_occ_hour(occ_device_id, lux_device_id, bucket_start, lux_bin, seconds) "

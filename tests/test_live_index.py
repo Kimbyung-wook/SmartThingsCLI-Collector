@@ -103,14 +103,14 @@ class LiveIndexTests(TempDirMixin, unittest.TestCase):
         self.assertEqual(rooms["방C"]["temperature"]["now"], 19.5)
         # 추세 차트는 집계 테이블을 읽으므로 첫 집계 뒤에 나온다
         trend = api.series(ctx, {"metric": "temperature", "period": "24h"})
-        self.assertEqual([x["id"] for x in trend["series"]], ["th-1"])
+        self.assertEqual([x["id"] for x in trend["series"]], ["방A"])
         self.assertEqual(trend["pending"], ["방C"])  # 화면 안내: 첫 집계 뒤 차트에 나온다
 
     def test_room_rename_shows_without_rollup(self):
         # 앱에서 방을 옮긴 뒤 기기 목록 새로고침 → devices 표만 바뀐다. 집계 전에도 새 방으로 보인다
         self.db.upsert_devices([device("th-1", "방Z", ["temperatureMeasurement", "relativeHumidityMeasurement"])])
         ctx = self.ctx()
-        self.assertEqual(ctx.rooms(), ["방Z"])
+        self.assertIn("방Z", ctx.rooms())  # 방 이력이 있으면 예전 방(방A)도 색 순서에 남는다
         self.assertEqual([c["name"] for c in api.summary(ctx, {})["rooms"]], ["방Z"])
         self.assertEqual(api.status(ctx, {})["devices"][0]["room"], "방Z")
 

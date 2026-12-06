@@ -14,6 +14,7 @@
 
 ## 미출시
 
+- [대시보드] 방 단위 화면(요약·추세 차트, 공기질 차트, 조도 분포, 재실)을 방 이력 기간으로 나눔: 이동 전 값은 이전 방, 뒤 값은 새 방, 한 방에 기기가 바뀌어 들어오면 이어서 보임. 경계는 칸 시작 시각의 방(일·주 칸은 시간 칸으로 나눠 다시 계산), 재실↔조도·온도↔습도 짝도 그 시점 방 기준, 예전 방도 같은 색. 표가 없으면 현재 방. 가짜 데이터에 방 이동 사례 — 문서 영향: docs/ARCHITECTURE.md#방-단위-화면과-방-이력, docs/ARCHITECTURE.md#방-이력과-재실조도-짝-roomhistory-lux_pairs, docs/OPERATIONS.md#기기-방-이력 — 반영: ☑
 - [수집기] 기기 방 이력 `device_rooms` 추가: 기존 기기는 현재 방으로 처음부터(`initial`), 기기 목록 갱신에서 방이 바뀌면 갱신 시각부터 새 방(`refresh`), 지난 이동은 `stcollector rooms list | move | remove`로 넣음(`manual`). 방 이름만 바뀌면 행 없이 이름만 고침. CLI 호출 증가 없음 — 문서 영향: docs/ARCHITECTURE.md#기기-방-이력-device_rooms, docs/OPERATIONS.md#기기-방-이력 — 반영: ☑
 - [드라이버] Edge 드라이버 표시 이름을 RPi HomeDashboard로 변경 — 문서 영향: 없음 — 반영: ☑
 - [확인] 2026-12-04 RPI 방화벽(ufw) 켬: 22·8080·8443·8081(집 안 대역), 공유기 SSDP 응답 허용. 켜기 전에는 꺼져 있었고 22 규칙도 없었음(사용자 동의) — 문서 영향: docs/OPERATIONS.md#방화벽, docs/ARCHITECTURE.md, README.md, docs/VERIFY_LOG.md — 반영: ☑

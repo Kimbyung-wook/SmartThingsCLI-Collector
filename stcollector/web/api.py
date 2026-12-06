@@ -22,7 +22,8 @@ from ..air import (AIR_GRADES, AIR_METRICS, AIR_SLOTS, CLIMATE_ATTRIBUTES, GRADE
 from pathlib import Path
 
 from ..rollup import (
-    DAY_MS, HOUR_MS, KST_OFFSET_MS, LUX_LABELS, WEEK_MS, floor_hour, iter_segments, kst_day_start, kst_week_start,
+    DAY_MS, HOUR_MS, KST_OFFSET_MS, LUX_LABELS, OPEN_END_MS, WEEK_MS, RoomHistory, floor_hour, iter_segments,
+    kst_day_start, kst_week_start,
 )
 from ..netmon import hour_rows
 from .. import plants as plantmod
@@ -30,6 +31,7 @@ from ..rollup import Series as RollupSeries, aggregate_hours
 from ..settings import RollupSettings
 
 ROLLUP_TABLES = {"hour": "rollup_hour", "day": "rollup_day", "week": "rollup_week"}
+STEP_MS = {"hour": HOUR_MS, "day": DAY_MS, "week": WEEK_MS}
 TREND_PERIODS = {"24h": ("hour", 24), "month": ("day", 30), "year": ("week", 52)}  # (단위, 한 화면 구간 수)
 # 한 번에 보내는 묶음 크기 (구간 수). 화면은 이 중 한 화면만큼 보여 주고, 끌면 이전 묶음을 더 받는다.
 TREND_CHUNKS = {"24h": 72, "month": 90, "year": 156}  # 3일, 90일, 3년
@@ -116,6 +118,14 @@ class Context:
         self.control = control                # control.ControlFiles (수집기에 보내는 요청)
         self._index = None
         self._live_index = None
+        self._room_history = None
+
+    @property
+    def room_history(self) -> RoomHistory:
+        """기기별 방 기간 (device_rooms). 방 단위 화면이 값을 그 시점의 방으로 나눌 때 쓴다."""
+        if self._room_history is None:
+            self._room_history = RoomHistory(self.conn)
+        return self._room_history
 
     def meta(self, key: str):
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -196,8 +206,10 @@ class Context:
         return index
 
     def rooms(self) -> list[str]:
-        """방 목록과 색 순서. 현재값 화면과 차트의 색이 같도록 live_index 기준."""
-        names = {s.place for attr in (*SENSOR_ATTRIBUTES, *AIR_METRICS) for s in self.live_index.get(attr, [])}
+        """방 목록과 색 순서. 현재값 화면과 차트의 색이 같도록 live_index 기준.
+        지금 방에 더해 그 기기들이 예전에 있던 방도 넣는다 (지난 차트의 방 색이 화면마다 같도록)."""
+        items = [s for attr in (*SENSOR_ATTRIBUTES, *AIR_METRICS) for s in self.live_index.get(attr, [])]
+        names = {s.place for s in items} | self.room_history.places({s.device_id for s in items})
         return sorted(names)
 
     def color(self, place: str, rooms: list[str] | None = None):
@@ -296,57 +308,151 @@ def _oldest(ctx, table, pairs) -> int | None:
     return min(found) if found else None
 
 
+def _room_windows(ctx: Context, items: list[Series], place: str, start: int, end: int) -> list[tuple[Series, int, int]]:
+    """[start, end) 동안 그 장소에 있던 기기와 기간. 같은 때 둘 이상이면 items 앞쪽 기기만 (겹치지 않게)."""
+    out = []
+    taken: list[tuple[int, int]] = []
+    for s in items:
+        for a, b, p, _ in ctx.room_history.overlapping(s.device_id, start, end):
+            if p != place:
+                continue
+            pieces = [(a, b)]
+            for x, y in taken:
+                pieces = [q for u, v in pieces for q in ((u, min(v, x)), (max(u, y), v)) if q[0] < q[1]]
+            out.extend((s, u, v) for u, v in pieces)
+            taken.append((a, b))
+    return out
+
+
+def _split_bucket(ctx: Context, device: str, attribute: str, start: int, end: int) -> dict[str, tuple]:
+    """방 경계가 걸린 일·주 칸을 시간 칸으로 장소별로 다시 계산한다 (rollup._derive 와 같은 식).
+    coverage 는 칸 전체(진행 중이면 지난 시간) 대비라서 장소별 조각을 더하면 원래 칸과 같다."""
+    rows = ctx.conn.execute(
+        "SELECT bucket_start, avg, min, max, coverage FROM rollup_hour "
+        "WHERE device_id=? AND attribute=? AND bucket_start>=? AND bucket_start<?",
+        (device, attribute, start, end),
+    ).fetchall()
+    groups: dict[str, list] = defaultdict(list)
+    for r in rows:
+        groups[ctx.room_history.place_at(device, r[0])].append(r)
+    closed = ctx.closed_until if ctx.closed_until is not None else floor_hour(ctx.now_ms)
+    elapsed = max(min(end, closed) - start, HOUR_MS)
+    out = {}
+    for place, rs in groups.items():
+        covered = sum(r[4] for r in rs)
+        lo, hi = min(r[2] for r in rs), max(r[3] for r in rs)
+        avg = max(lo, min(hi, sum(r[1] * r[4] for r in rs) / covered)) if covered > 0 else None
+        out[place] = (avg, lo, hi, min(1.0, covered * HOUR_MS / elapsed))
+    return out
+
+
+def _place_cells(ctx: Context, table: str, grain: str, device: str, attribute: str,
+                 buckets: list[int]) -> dict[str, dict[int, tuple]]:
+    """기기 한 개의 칸 값 (avg, min, max, coverage) 을 그 칸의 장소로 나눈다.
+    시간 칸은 칸 시작 시각의 방. 일·주 칸 안에 방 경계가 있으면 _split_bucket."""
+    step = STEP_MS[grain]
+    periods = ctx.room_history.overlapping(device, buckets[0], buckets[-1] + step)
+    out: dict[str, dict[int, tuple]] = defaultdict(dict)
+    if not periods:
+        return out
+    rows = _rows_by_bucket(ctx, table, device, attribute, buckets[0], buckets[-1])
+    if len(periods) == 1:
+        out[periods[0][2]] = {b: tuple(r[1:5]) for b, r in rows.items()}
+        return out
+    for b, r in rows.items():
+        inside = [p for p in periods if p[0] < b + step and p[1] > b]
+        if len(inside) <= 1:
+            out[inside[0][2] if inside else ctx.room_history.place_at(device, b)][b] = tuple(r[1:5])
+        else:
+            for place, cell in _split_bucket(ctx, device, attribute, b, b + step).items():
+                out[place][b] = cell
+    return out
+
+
+def _merge_cells(cells: list[tuple]) -> tuple | None:
+    """한 장소·한 칸에 기기가 여럿일 때: coverage 가중 평균, 최소의 최소, 최대의 최대, coverage 합(최대 1)."""
+    cells = [c for c in cells if c[0] is not None]
+    if not cells:
+        return None
+    if len(cells) == 1:
+        return cells[0]
+    cov = sum(c[3] for c in cells)
+    avg = sum(c[0] * c[3] for c in cells) / cov if cov > 0 else sum(c[0] for c in cells) / len(cells)
+    lows = [c[1] for c in cells if c[1] is not None]
+    highs = [c[2] for c in cells if c[2] is not None]
+    return (avg, min(lows) if lows else None, max(highs) if highs else None, min(1.0, cov))
+
+
+def _room_cells(ctx: Context, table: str, grain: str, items: list[Series], attribute: str, buckets: list[int],
+                convert=None) -> tuple[dict[str, dict[int, tuple]], dict[str, Series]]:
+    """장소별 칸 값. 기기가 방을 옮기면 옮기기 전 값은 이전 방, 뒤 값은 새 방에 들어간다.
+    두 번째 값은 장소마다 처음 기기 (단위 표시용). 범위 안에 그 장소에 있던 기기가 있으면 값이 없어도 담는다."""
+    step = STEP_MS[grain]
+    grouped: dict[str, dict[int, list]] = defaultdict(lambda: defaultdict(list))
+    first: dict[str, Series] = {}
+    for s in items:
+        for _, _, place, _ in ctx.room_history.overlapping(s.device_id, buckets[0], buckets[-1] + step):
+            grouped[place]
+            first.setdefault(place, s)
+        for place, cells in _place_cells(ctx, table, grain, s.device_id, attribute, buckets).items():
+            for b, cell in cells.items():
+                if convert is not None and cell[0] is not None:
+                    cell = (convert(cell[0], s.unit), None, None, cell[3])
+                grouped[place][b].append(cell)
+    merged = {place: {b: _merge_cells(cs) for b, cs in by_b.items()} for place, by_b in grouped.items()}
+    return {p: {b: c for b, c in v.items() if c is not None} for p, v in merged.items()}, first
+
+
 def series(ctx: Context, params: dict) -> dict:
+    """방(장소)별 추세. 계열 id 는 장소 이름이다. 집계 표는 기기 기준이고, 각 칸을 그 시점의 방으로 나눠 합친다."""
     metric = _choice(params, "metric", TREND_METRICS, "temperature")
     period = _choice(params, "period", TREND_PERIODS, "24h")
     grain, buckets = _buckets(ctx, period, _end_param(params))
     table = ROLLUP_TABLES[grain]
-    start, last = buckets[0], buckets[-1]
+    start = buckets[0]
     pairs = []
     rooms = ctx.rooms()
     out = []
     digits = 0 if metric == "illuminance" else 1
 
+    def entry(place, cells, d, with_band=True):
+        avg, lo, hi, cov = [], [], [], []
+        for b in buckets:
+            c = cells.get(b)
+            avg.append(_r(c[0], d) if c else None)
+            lo.append(_r(c[1], d) if c else None)
+            hi.append(_r(c[2], d) if c else None)
+            cov.append(_r(c[3], 2) if c else None)
+        return {"id": place, "name": place, "color": ctx.color(place, rooms),
+                "avg": avg, "min": lo if with_band else None, "max": hi if with_band else None, "coverage": cov}
+
     if metric == "dewpoint":
-        humidity = ctx.index.get("humidity", [])
-        for t in ctx.index.get("temperature", []):
-            h = next((x for x in humidity if x.device_id == t.device_id), None) or next(
-                (x for x in humidity if x.room_id and x.room_id == t.room_id), None
-            )
-            if h is None:
-                continue
-            pairs.append((t.device_id, "temperature"))
-            tr = _rows_by_bucket(ctx, table, t.device_id, "temperature", start, last)
-            hr = _rows_by_bucket(ctx, table, h.device_id, "humidity", start, last)
-            avg, cov = [], []
+        # 같은 때 같은 방의 온도와 습도로 이슬점을 낸다 (기기가 달라도, 옮겨 다녀도)
+        temps_items = ctx.index.get("temperature", [])
+        temps, _ = _room_cells(ctx, table, grain, temps_items, "temperature", buckets, convert=_to_celsius)
+        hums, _ = _room_cells(ctx, table, grain, ctx.index.get("humidity", []), "humidity", buckets)
+        pairs = [(t.device_id, "temperature") for t in temps_items]
+        for place in sorted(set(temps) & set(hums)):
+            cells = {}
             for b in buckets:
-                a, c = tr.get(b), hr.get(b)
-                avg.append(_r(dew_point(_to_celsius(a[1], t.unit), c[1]), 1) if a and c else None)
-                cov.append(_r(min(a[4], c[4]), 2) if a and c else None)
-            out.append({"id": t.device_id, "name": t.place, "color": ctx.color(t.place, rooms),
-                        "avg": avg, "min": None, "max": None, "coverage": cov})
+                t, h = temps[place].get(b), hums[place].get(b)
+                if t and h:
+                    cells[b] = (dew_point(t[0], h[0]), None, None, min(t[3], h[3]))
+            out.append(entry(place, cells, 1, with_band=False))
         unit = "°C"
     else:
         items = ctx.index.get(metric, [])
         air = AIR_METRICS.get(metric)
-        for s in items:
-            pairs.append((s.device_id, metric))
-            rows = _rows_by_bucket(ctx, table, s.device_id, metric, start, last)
+        pairs = [(s.device_id, metric) for s in items]
+        cells, first = _room_cells(ctx, table, grain, items, metric, buckets)
+        for place in sorted(cells):
             # 공기질은 기기가 보낸 단위를 그대로 쓴다. 기기마다 단위가 다를 수 있어 계열마다 싣는다
-            s_unit = display_unit(s.unit or air[1]) if air else None
+            s_unit = display_unit(first[place].unit or air[1]) if air else None
             d = air_digits(metric, s_unit) if air else digits
-            avg, lo, hi, cov = [], [], [], []
-            for b in buckets:
-                row = rows.get(b)
-                avg.append(_r(row[1], d) if row else None)
-                lo.append(_r(row[2], d) if row else None)
-                hi.append(_r(row[3], d) if row else None)
-                cov.append(_r(row[4], 2) if row else None)
-            entry = {"id": s.device_id, "name": s.place, "color": ctx.color(s.place, rooms),
-                     "avg": avg, "min": lo, "max": hi, "coverage": cov}
+            e = entry(place, cells[place], d)
             if air:
-                entry["unit"], entry["digits"] = s_unit, d
-            out.append(entry)
+                e["unit"], e["digits"] = s_unit, d
+            out.append(e)
         if air:
             units = {x["unit"] for x in out}
             unit = units.pop() if len(units) == 1 else (None if units else display_unit(air[1]))  # 여럿이면 계열별 unit
@@ -354,12 +460,16 @@ def series(ctx: Context, params: dict) -> dict:
         else:
             unit = {"temperature": "°C", "humidity": "%", "illuminance": "lx"}[metric]
     oldest = _oldest(ctx, table, pairs)
+    # 이 묶음에는 값이 없지만 그 기기들이 있던 다른 방 (예전 방). 과거로 끌면 나오므로 범례·방 선택에 미리 싣는다
+    shown = {x["name"] for x in out if any(v is not None for v in x["avg"])}
+    others = sorted(ctx.room_history.places({d for d, _ in pairs}) - shown)
     # 현재값에는 보이지만 아직 첫 집계 전이라 차트에 없는 방 (화면 안내용)
     pending_attrs = ("temperature",) if metric == "dewpoint" else (metric,)
     pending = sorted({s.place for a in pending_attrs for s in ctx.live_index.get(a, []) if s.pending})
     return {"metric": metric, "period": period, "grain": grain, "unit": unit, "digits": digits, "pending": pending,
             "view": TREND_PERIODS[period][1], "buckets": buckets, "closed_until": ctx.closed_until,
-            "oldest_ms": oldest, "has_older": oldest is not None and oldest < start, "series": out}
+            "oldest_ms": oldest, "has_older": oldest is not None and oldest < start, "series": out,
+            "other_rooms": [{"name": n, "color": ctx.color(n, rooms)} for n in others]}
 
 
 # ---- /api/lux-dist ----------------------------------------------------------
@@ -381,58 +491,31 @@ def most_time_range(values: list[float], share: float = 0.8):
     return {"from": best[1], "to": best[2], "share": _r(best[3] / total, 3)}
 
 
-def _occ_for_lux(ctx: Context, lux: Series) -> Series | None:
-    candidates = ctx.occupancy_series()
-    return next((o for o in candidates if o.device_id == lux.device_id), None) or next(
-        (o for o in candidates if o.room_id and o.room_id == lux.room_id), None
-    )
+def lux_rooms(ctx: Context) -> list[str]:
+    """조도 화면에서 고를 수 있는 장소: 조도 센서가 지금 있거나 예전에 있던 방."""
+    return sorted(ctx.room_history.places({s.device_id for s in ctx.index.get("illuminance", [])}))
+
+
+def _room_param(params: dict, allowed: list[str]) -> str | None:
+    raw = params.get("room")
+    if raw is None:
+        return allowed[0] if allowed else None
+    if raw not in allowed:
+        raise BadRequest("알 수 없는 room 입니다")
+    return raw
 
 
 def lux_dist(ctx: Context, params: dict) -> dict:
+    """장소(방)별 조도 분포. 조도 센서가 그 방에 있던 기간의 시간 칸만 모은다 (칸 시작 시각의 방 기준).
+    재실 중만: 그 방에 있던 재실 센서의 재실 중 조도(lux_occ_hour, 집계가 그 시점 같은 방의 조도와 짝지음)."""
     period = _choice(params, "period", DIST_PERIODS, "month")
     scope = _choice(params, "scope", {"all", "occupied"}, "all")
-    sensors = ctx.index.get("illuminance", [])
-    s = ctx.device_param(params, ("illuminance",))
-    if s is None:
-        if not sensors:
-            return {"period": period, "scope": scope, "bins": LUX_LABELS, "device": None, "has_data": False}
-        s = sensors[0]
-    occ = _occ_for_lux(ctx, s)
+    room = _room_param(params, lux_rooms(ctx))
+    if room is None:
+        return {"period": period, "scope": scope, "bins": LUX_LABELS, "room": None, "has_data": False}
     days = DIST_PERIODS[period]
     today = kst_day_start(ctx.now_ms)
     start = today - (days - 1) * DAY_MS
-
-    if scope == "occupied" and occ is not None:
-        rows = ctx.conn.execute(
-            "SELECT ((bucket_start+?)%86400000)/3600000 AS h, lux_bin, SUM(seconds) FROM lux_occ_hour "
-            "WHERE occ_device_id=? AND lux_device_id=? AND bucket_start>=? GROUP BY h, lux_bin",
-            (KST_OFFSET_MS, occ.device_id, s.device_id, start),
-        ).fetchall()
-    elif scope == "occupied":
-        rows = []
-    else:
-        rows = ctx.conn.execute(
-            "SELECT ((bucket_start+?)%86400000)/3600000 AS h, lux_bin, SUM(seconds) FROM lux_hist_hour "
-            "WHERE device_id=? AND bucket_start>=? GROUP BY h, lux_bin",
-            (KST_OFFSET_MS, s.device_id, start),
-        ).fetchall()
-
-    matrix = [[0.0] * 24 for _ in LUX_LABELS]
-    totals = [0.0] * len(LUX_LABELS)
-    for hour, bin_no, seconds in rows:
-        hours = seconds / 3600
-        matrix[bin_no][hour] = _r(hours, 2)
-        totals[bin_no] += hours
-    sum_hours = sum(totals)
-    mode = max(range(len(totals)), key=totals.__getitem__) if sum_hours > 0 else None
-
-    stat = ctx.conn.execute(
-        "SELECT MIN(min), MAX(max), SUM(avg*coverage), SUM(coverage) FROM rollup_day "
-        "WHERE device_id=? AND attribute='illuminance' AND bucket_start>=?",
-        (s.device_id, start),
-    ).fetchone()
-    mean = stat[2] / stat[3] if stat[3] else None
-
     # 날짜 × 시각: 7·30일은 날짜별, 1년은 주별로 묶는다.
     weekly = period == "year"
     if weekly:
@@ -442,66 +525,108 @@ def lux_dist(ctx: Context, params: dict) -> dict:
     else:
         columns = [today - (days - 1 - i) * DAY_MS for i in range(days)]
         first = start
+    lux_windows = _room_windows(ctx, ctx.index.get("illuminance", []), room, min(start, first), OPEN_END_MS)
+    occ_windows = _room_windows(ctx, ctx.occupancy_series(), room, start, OPEN_END_MS)
+
+    rows = []
+    if scope == "occupied":
+        for o, a, b in occ_windows:
+            rows += ctx.conn.execute(
+                "SELECT ((bucket_start+?)%86400000)/3600000 AS h, lux_bin, SUM(seconds) FROM lux_occ_hour "
+                "WHERE occ_device_id=? AND bucket_start>=? AND bucket_start<? GROUP BY h, lux_bin",
+                (KST_OFFSET_MS, o.device_id, max(a, start), b),
+            ).fetchall()
+    else:
+        for s, a, b in lux_windows:
+            rows += ctx.conn.execute(
+                "SELECT ((bucket_start+?)%86400000)/3600000 AS h, lux_bin, SUM(seconds) FROM lux_hist_hour "
+                "WHERE device_id=? AND bucket_start>=? AND bucket_start<? GROUP BY h, lux_bin",
+                (KST_OFFSET_MS, s.device_id, max(a, start), b),
+            ).fetchall()
+
+    matrix = [[0.0] * 24 for _ in LUX_LABELS]
+    totals = [0.0] * len(LUX_LABELS)
+    for hour, bin_no, seconds in rows:
+        hours = seconds / 3600
+        matrix[bin_no][hour] += hours
+        totals[bin_no] += hours
+    matrix = [[_r(v, 2) for v in row] for row in matrix]
+    sum_hours = sum(totals)
+    mode = max(range(len(totals)), key=totals.__getitem__) if sum_hours > 0 else None
+
+    # 평균·최소·최대: 시간 집계로 (일 칸 중간의 방 경계도 칸 시작 기준으로 자를 수 있게). 평균은 coverage 가중
+    lo = hi = None
+    weighted = covered = 0.0
     column_ms = WEEK_MS if weekly else DAY_MS
     grid = [[[0.0, 0.0] for _ in range(24)] for _ in columns]
-    for bucket, avg, cov in ctx.conn.execute(
-        "SELECT bucket_start, avg, coverage FROM rollup_hour "
-        "WHERE device_id=? AND attribute='illuminance' AND bucket_start>=?",
-        (s.device_id, first),
-    ):
-        c = (bucket - first) // column_ms
-        if 0 <= c < len(columns):
-            h = ((bucket + KST_OFFSET_MS) % DAY_MS) // HOUR_MS
-            grid[c][h][0] += avg * cov
-            grid[c][h][1] += cov
+    for s, a, b in lux_windows:
+        for bucket, avg, mn, mx, cov in ctx.conn.execute(
+            "SELECT bucket_start, avg, min, max, coverage FROM rollup_hour "
+            "WHERE device_id=? AND attribute='illuminance' AND bucket_start>=? AND bucket_start<?",
+            (s.device_id, max(a, first), b),
+        ):
+            if bucket >= start:
+                lo = mn if lo is None else min(lo, mn)
+                hi = mx if hi is None else max(hi, mx)
+                weighted += avg * cov
+                covered += cov
+            c = (bucket - first) // column_ms
+            if 0 <= c < len(columns):
+                h = ((bucket + KST_OFFSET_MS) % DAY_MS) // HOUR_MS
+                grid[c][h][0] += avg * cov
+                grid[c][h][1] += cov
     dates = [[_r(a / w, 1) if w > 0 else None for a, w in col] for col in grid]
 
     return {
         "period": period, "scope": scope, "bins": LUX_LABELS,
-        "device": {"id": s.device_id, "name": s.place},
-        "occupancy_available": occ is not None,
+        "room": room,
+        "occupancy_available": bool(occ_windows),
         "has_data": sum_hours > 0,
         "totals_hours": [_r(v, 2) for v in totals],
         "total_hours": _r(sum_hours, 1),
         "mode_bin": mode,
         "range80": most_time_range(totals),
         "matrix": matrix,
-        "avg": _r(mean, 1), "min": _r(stat[0], 1), "max": _r(stat[1], 1),
+        "avg": _r(weighted / covered if covered else None, 1), "min": _r(lo, 1), "max": _r(hi, 1),
         "date_columns": columns, "date_grain": "week" if weekly else "day", "dates": dates,
     }
 
 
 # ---- /api/occupancy ----------------------------------------------------------
 def occupancy(ctx: Context, params: dict) -> dict:
+    """장소(방)별 재실 비율. 재실 센서가 그 방에 있던 기간의 시간 칸만 모은다."""
     period = _choice(params, "period", OCC_PERIODS, "month")
     start = kst_day_start(ctx.now_ms) - (OCC_PERIODS[period] - 1) * DAY_MS
-    lux_sensors = ctx.index.get("illuminance", [])
+    occ_series = ctx.occupancy_series()
+    places = sorted({p for s in occ_series for _, _, p, _ in ctx.room_history.overlapping(s.device_id, start, OPEN_END_MS)})
+    lux_places = set(lux_rooms(ctx))
     devices = []
-    for s in ctx.occupancy_series():
-        rows = ctx.conn.execute(
-            "SELECT ((((bucket_start+?)/86400000)+3)%7) AS wd, ((bucket_start+?)%86400000)/3600000 AS h, "
-            "SUM(occupied_seconds), SUM(known_seconds) FROM occupancy_hour "
-            "WHERE device_id=? AND bucket_start>=? GROUP BY wd, h",
-            (KST_OFFSET_MS, KST_OFFSET_MS, s.device_id, start),
-        ).fetchall()
+    for place in places:
+        cells: dict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
+        for s, a, b in _room_windows(ctx, occ_series, place, start, OPEN_END_MS):
+            for wd, h, occ, kn in ctx.conn.execute(
+                "SELECT ((((bucket_start+?)/86400000)+3)%7) AS wd, ((bucket_start+?)%86400000)/3600000 AS h, "
+                "SUM(occupied_seconds), SUM(known_seconds) FROM occupancy_hour "
+                "WHERE device_id=? AND bucket_start>=? AND bucket_start<? GROUP BY wd, h",
+                (KST_OFFSET_MS, KST_OFFSET_MS, s.device_id, a, b),
+            ):
+                cells[(wd, h)][0] += occ
+                cells[(wd, h)][1] += kn
         matrix = [[None] * 24 for _ in range(7)]
         occupied = known = 0.0
-        peak = None
-        for wd, h, occ, kn in rows:
+        peak, best = None, None
+        for (wd, h), (occ, kn) in sorted(cells.items()):
             ratio = occ / kn if kn > 0 else None
             matrix[wd][h] = _r(ratio, 3)
             occupied += occ
             known += kn
-            if ratio is not None and (peak is None or ratio > peak["ratio"]):
-                peak = {"weekday": wd, "hour": h, "ratio": _r(ratio, 3)}
-        lux = next((x for x in lux_sensors if x.device_id == s.device_id), None) or next(
-            (x for x in lux_sensors if x.room_id and x.room_id == s.room_id), None
-        )
+            if ratio is not None and (best is None or ratio > best):
+                best, peak = ratio, {"weekday": wd, "hour": h, "ratio": _r(ratio, 3)}
         devices.append({
-            "id": s.device_id, "name": s.place, "matrix": matrix, "peak": peak,
+            "id": place, "name": place, "matrix": matrix, "peak": peak,
             "ratio": _r(occupied / known, 3) if known > 0 else None,
             "known_hours": _r(known / 3600, 1),
-            "lux_device": lux.device_id if lux else None,
+            "lux_room": place if place in lux_places else None,
         })
     return {"period": period, "devices": devices}
 
@@ -625,6 +750,8 @@ def plugs(ctx: Context, params: dict) -> dict:
 
 # ---- /api/summary -------------------------------------------------------------
 def _today_range(ctx: Context, s: Series, today: int):
+    # 오늘 이 방으로 옮겨 왔으면 옮긴 뒤(칸 시작 기준)만 이 방의 오늘 범위다
+    today = max(today, ctx.room_history.periods(s.device_id)[-1][0])
     row = ctx.conn.execute(
         "SELECT MIN(min), MAX(max) FROM rollup_hour WHERE device_id=? AND attribute=? AND bucket_start>=?",
         (s.device_id, s.attribute, today),
@@ -645,7 +772,9 @@ def _today_range(ctx: Context, s: Series, today: int):
 def summary(ctx: Context, params: dict) -> dict:
     today = kst_day_start(ctx.now_ms)
     rooms = ctx.rooms()
-    cards: dict[str, dict] = {r: {"name": r, "color": ctx.color(r, rooms)} for r in rooms}
+    # 카드는 지금 방만 (예전에만 있던 방은 차트 색 순서에만 들어간다)
+    current = {s.place for attr in (*SENSOR_ATTRIBUTES, *AIR_METRICS) for s in ctx.live_index.get(attr, [])}
+    cards: dict[str, dict] = {r: {"name": r, "color": ctx.color(r, rooms)} for r in rooms if r in current}
     for attr in ENV_ATTRIBUTES:
         for s in ctx.live_index.get(attr, []):
             latest = ctx.latest(s)
@@ -1250,6 +1379,7 @@ def meta(ctx: Context, params: dict) -> dict:
             "illuminance": listing(ctx.index.get("illuminance", [])),
             "occupancy": listing(ctx.occupancy_series()),
         },
+        "lux_rooms": lux_rooms(ctx),
         "bins": LUX_LABELS,
         "alerts": alerts(ctx),
     }

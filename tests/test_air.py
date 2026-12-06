@@ -290,8 +290,9 @@ class AirClimateTests(AirDbMixin, unittest.TestCase):
 
     def test_default_keeps_air_device_out_of_rooms(self):
         ctx = self.ctx()
-        ids = [s["id"] for s in api.series(ctx, {"metric": "temperature", "period": "24h"})["series"]]
-        self.assertEqual(ids, ["clim-1"])
+        [room] = api.series(ctx, {"metric": "temperature", "period": "24h"})["series"]
+        self.assertEqual(room["id"], "방A")  # 계열은 방 단위
+        self.assertEqual({v for v in room["avg"] if v is not None}, {21.5})  # 공기질 기기 24도는 섞지 않는다
         room = api.summary(ctx, {})["rooms"][0]
         self.assertEqual(room["temperature"]["now"], 21.5)
         self.assertNotIn("humidity", room)  # 습도는 공기질 기기에만 있다 -> 방 카드에 넣지 않는다
@@ -306,8 +307,12 @@ class AirClimateTests(AirDbMixin, unittest.TestCase):
 
     def test_switch_mixes_air_device_into_rooms(self):
         ctx = self.ctx(air_temp_in_rooms=True)
-        ids = [s["id"] for s in api.series(ctx, {"metric": "temperature", "period": "24h"})["series"]]
-        self.assertEqual(sorted(ids), ["air-1", "clim-1"])
+        [room] = api.series(ctx, {"metric": "temperature", "period": "24h"})["series"]
+        self.assertEqual(room["id"], "방A")  # 같은 방 두 기기는 한 계열: coverage 가중 평균, 최소·최대
+        filled = [i for i, v in enumerate(room["avg"]) if v is not None]
+        self.assertTrue(filled)
+        self.assertEqual({room["avg"][i] for i in filled}, {22.8})
+        self.assertEqual({(room["min"][i], room["max"][i]) for i in filled}, {(21.5, 24.0)})
 
     def test_setting_is_loaded(self):
         path = self.tmp / "c.toml"

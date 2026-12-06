@@ -3,7 +3,9 @@
 
     python tools/generate_fake_data.py --db <경로> [--days 400] [--seed 7]
 
-온습도 4, 조도 4, 재실 2, 플러그 10기(그중 6기는 전력 측정), 공기질 측정기 2기를 흉내 낸다.
+온습도 5, 조도 5, 재실 2, 플러그 10기(그중 6기는 전력 측정), 공기질 측정기 2기를 흉내 낸다.
+방 이동 사례: 20일 전 14:30(KST)에 작은방과 베란다의 온습도·조도 센서를 맞바꿔 달았다(방 이력 device_rooms).
+대시보드의 방 단위 화면에서 이동 전 값은 이전 방, 뒤 값은 새 방에 보이고, 두 방 모두 끊기지 않고 이어진다.
 공기질 2기는 PM2.5 를 서로 다른 capability 로, TVOC 를 서로 다른 단위로 보낸다 (묶기·단위 확인용).
 센서처럼 값이 일정 이상 변하거나 일정 시간이 지났을 때만 보고한다.
 수집 중단 구간도 넣어서 coverage 표시를 확인할 수 있다.
@@ -42,7 +44,12 @@ ROOMS = [
     {"id": "bed", "name": "안방", "t": 22.2, "h": 52, "sun": 420, "lamp": 90},
     {"id": "small", "name": "작은방", "t": 21.3, "h": 55, "sun": 260, "lamp": 130},
     {"id": "study", "name": "서재", "t": 22.8, "h": 44, "sun": 640, "lamp": 320},
+    {"id": "veranda", "name": "베란다", "t": 16.5, "h": 63, "sun": 2600, "lamp": 40},
 ]
+# 방 이동 사례: 이 두 방(ROOMS 번호)의 온습도·조도 센서를 MOVE_DAYS 일 전 14:30 에 맞바꿨다.
+# 센서 i 는 지금 ROOMS[i] 에 있고, 옮기기 전에는 짝 방에 있었다.
+SWAP = (2, 4)
+MOVE_DAYS = 20
 PLUGS = [  # (이름, 방, 전력 W(0=측정 안 됨), 켜지는 시각, 꺼지는 시각, 사용 확률)
     ("거실 보조등", "living", 9, 18, 23, 0.9),
     ("안방 보조등", "bed", 7, 21, 24, 0.8),
@@ -66,6 +73,33 @@ def outages(now_ms: int) -> list[tuple[int, int]]:
     # 24시간 보기에서 짧은 공백(4시간, 점선으로 이어짐)과 긴 공백(10시간, 끊김)이 함께 보이게 한다
     return [(now_ms - 120 * DAY, now_ms - 117 * DAY), (now_ms - 5 * DAY - 6 * HOUR, now_ms - 5 * DAY),
             (now_ms - 24 * HOUR, now_ms - 20 * HOUR), (now_ms - 16 * HOUR, now_ms - 6 * HOUR)]
+
+
+def move_ms(now_ms: int) -> int:
+    today = (now_ms + KST) // DAY * DAY - KST
+    return today - MOVE_DAYS * DAY + 14 * HOUR + 30 * MIN
+
+
+def room_at(i: int, t: int, move: int) -> int:
+    """센서 i 가 t 에 있던 방 (ROOMS 번호)."""
+    if i in SWAP and t < move:
+        return SWAP[1 - SWAP.index(i)]
+    return i
+
+
+def write_room_history(db: Database, move: int) -> None:
+    """맞바꾼 센서의 방 이력. 기기 목록 갱신이 처음 본 방(지금 방)으로 넣은 행을 사람이 고친 것처럼."""
+    rows = []
+    for i in SWAP:
+        before = ROOMS[room_at(i, move - 1, move)]
+        for kind in ("clim", "luxx"):
+            dev = device_id(kind, i)
+            rows += [(dev, 0, before["id"], before["name"], "initial"),
+                     (dev, move, ROOMS[i]["id"], ROOMS[i]["name"], "manual")]
+    with db.conn:
+        db.conn.executemany("DELETE FROM device_rooms WHERE device_id=?", [(r[0],) for r in rows])
+        db.conn.executemany("INSERT OR REPLACE INTO device_rooms(device_id, from_ms, room_id, room_name, source) "
+                            "VALUES(?,?,?,?,?)", rows)
 
 
 def device_id(kind: str, i: int) -> str:
@@ -151,6 +185,8 @@ def generate(db: Database, days: int, seed: int, now_ms: int) -> int:
     in_outage = lambda t: any(a <= t < b for a, b in gaps)  # noqa: E731
 
     db.upsert_devices(devices())
+    move = move_ms(now_ms)
+    write_room_history(db, move)
     climate = [(Reporter(0.2, 45 * MIN), Reporter(1.5, 45 * MIN)) for _ in ROOMS]
     light = [Reporter(0.2, 30 * MIN, relative=True) for _ in ROOMS]
     occ = [{"state": False, "next": start} for _ in range(2)]
@@ -163,7 +199,7 @@ def generate(db: Database, days: int, seed: int, now_ms: int) -> int:
     total = 0
     t = start
     today = None
-    lamp_on = [False] * 4
+    lamp_on = [False] * len(ROOMS)
 
     while t < now_ms:
         day = (t + KST) // DAY
@@ -176,7 +212,9 @@ def generate(db: Database, days: int, seed: int, now_ms: int) -> int:
         out = outdoor(t)
         down = in_outage(t)
 
-        for i, r in enumerate(ROOMS):
+        for i in range(len(ROOMS)):
+            room_no = room_at(i, t, move)  # 센서가 그때 있던 방의 환경
+            r = ROOMS[room_no]
             jitter = rng.randint(0, 120_000)
             temp = round(r["t"] + 0.07 * (out - 13) + 0.8 * math.sin(2 * math.pi * (hod - 10) / 24) + drift[0], 1)
             hum = round(max(22, min(88, r["h"] + 0.75 * (out - 13) - 2.2 * math.sin(2 * math.pi * (hod - 10) / 24)
@@ -193,10 +231,10 @@ def generate(db: Database, days: int, seed: int, now_ms: int) -> int:
             sun = r["sun"] * daylight * cloud * (1 + 0.15 * rng.gauss(0, 1))
             if rng.random() < 0.03:
                 evening = hod >= 17.5 or hod < 1
-                lamp_on[i] = evening and rng.random() < 0.8
+                lamp_on[room_no] = evening and rng.random() < 0.8
             if hod >= 1 and hod < 17:
-                lamp_on[i] = False
-            lamp = r["lamp"] * (0.9 + 0.1 * rng.random()) if lamp_on[i] else 0
+                lamp_on[room_no] = False
+            lamp = r["lamp"] * (0.9 + 0.1 * rng.random()) if lamp_on[room_no] else 0
             lux = max(0.0, round(sun + lamp + rng.uniform(0, 0.4), 1))
             if not down and light[i].should_report(t, lux):
                 buf.append(row(device_id("luxx", i), "illuminanceMeasurement", "illuminance", t + jitter + 13, lux, unit="lux"))
@@ -230,7 +268,7 @@ def generate(db: Database, days: int, seed: int, now_ms: int) -> int:
                     buf.append(row(device_id("plug", i), "energyMeter", "energy", t + 41, round(energy[i], 3), unit="kWh"))
 
         if t % (6 * HOUR) == 0:
-            for kind, n, base in (("clim", 4, 92), ("luxx", 4, 80), ("occp", 2, 70)):
+            for kind, n, base in (("clim", len(ROOMS), 92), ("luxx", len(ROOMS), 80), ("occp", 2, 70)):
                 for i in range(n):
                     level = base - i * 12 - (t - start) / DAY * 0.08
                     if kind == "clim" and i == 3:

@@ -241,7 +241,8 @@
       const sec = section(label, sub.filter(Boolean).join(' · '));
       if (big) sec.append(g.bar);  // 요약 차트 모두에 적용
       if (!rs.length) { sec.append(empty('아직 집계된 값 없음', '매시 2분 갱신')); return sec; }
-      const host = chartHost(), ids = new Set(rs.map(x => x.id));
+      // 이 묶음에 값이 없는 예전 방도 과거로 끌면 나온다
+      const host = chartHost(), ids = new Set([...rs.map(x => x.id), ...(c.other_rooms || []).map(x => x.name)]);
       later(() => g.add(host, m => {
         const mc = m[k];
         return {
@@ -291,7 +292,9 @@
     const metric = S.metric, period = S.period;
     const d = await api('/api/series', { metric, period });
     const available = d.series.filter(x => x.avg.some(v => v != null));
-    const names = available.map(x => x.name);
+    // 이 묶음에는 값이 없지만 과거로 끌면 나오는 방 (기기가 옮겨 가기 전의 방 등)
+    const others = (d.other_rooms || []).map(x => ({ id: x.name, name: x.name, color: x.color }));
+    const names = [...available, ...others].map(x => x.name);
     if (S.room !== 'all' && !names.includes(S.room)) S.room = 'all';
     const controls = h('div', { class: 'controls' },
       seg('metric', METRICS, '측정 항목'), seg('period', PERIODS, '기간'),
@@ -299,12 +302,12 @@
     if (!available.length) return [controls, pendingNote()];
     const pendingLine = pendingRooms([d]);
 
-    const cmp = S.room === 'all' && available.length > 1;
-    const rs = cmp ? available : (S.room === 'all' ? available : available.filter(x => x.name === S.room));
+    const cmp = S.room === 'all' && names.length > 1;
+    const rs = S.room === 'all' ? [...available, ...(cmp ? others : [])] : [...available, ...others].filter(x => x.name === S.room);
     const digits = unitDigits(d);
     const log = S.metric === 'illuminance';
     // 평균은 선, 구간별 최소~최대는 띠 (이슬점은 계산값이라 띠 없음)
-    const band = rs.some(r => r.min != null);
+    const band = available.some(r => r.min != null);
     const legend = h('div', { class: 'legend' },
       cmp ? rs.map(r => legendLine(color(r.color), r.name)) : legendLine(color(rs[0].color), '평균'),
       band ? h('span', null, h('i', { class: 'band-key' }), cmp ? '옅은 띠는 방별 최소~최대' : '최소~최대 범위') : null,
@@ -429,14 +432,14 @@
   }
 
   async function vLux() {
-    const sensors = meta.sensors.illuminance;
+    // 방은 조도 센서가 지금 있거나 예전에 있던 곳. 값은 센서가 그 방에 있던 기간만 모은다
+    const rooms = meta.lux_rooms || [];
     const periodSeg = seg('luxPeriod', [['week', '7일'], ['month', '30일'], ['year', '1년']], '기간');
-    if (!sensors.length) return [pendingNote()];
-    if (!sensors.some(x => x.name === S.luxRoom)) S.luxRoom = sensors[0].name;
-    const device = sensors.find(x => x.name === S.luxRoom);
-    const d = await api('/api/lux-dist', { device: device.id, period: S.luxPeriod, scope: S.luxScope });
+    if (!rooms.length) return [pendingNote()];
+    if (!rooms.includes(S.luxRoom)) S.luxRoom = rooms[0];
+    const d = await api('/api/lux-dist', { room: S.luxRoom, period: S.luxPeriod, scope: S.luxScope });
     const controls = h('div', { class: 'controls' },
-      sensors.length > 1 ? seg('luxRoom', sensors.map(x => [x.name, x.name]), '방') : null,
+      rooms.length > 1 ? seg('luxRoom', rooms.map(x => [x, x]), '방') : null,
       periodSeg,
       d.occupancy_available ? seg('luxScope', [['all', '전체 시간'], ['occupied', '재실 중만']], '시간 범위') : null);
     if (S.luxScope === 'occupied' && !d.occupancy_available) { S.luxScope = 'all'; return vLux(); }
@@ -506,9 +509,9 @@
     heatSec.append(ramp('0%', '100%'), host, tableView(() => table(['요일', ...hours], WD.map((x, r) => [x, ...hours.map((_, c) => dev.matrix[r][c] == null ? '—' : fmt(dev.matrix[r][c] * 100))]), i => i > 0)));
     const out = [controls, stats, heatSec];
     const luxSec = section('재실 중 조도 분포', '같은 방의 조도 센서 기준 · 보조등 기준값을 정할 때 참고');
-    if (dev.lux_device) {
+    if (dev.lux_room) {
       const period = S.occPeriod === 'month' ? 'month' : 'year';
-      const lux = await api('/api/lux-dist', { device: dev.lux_device, period, scope: 'occupied' });
+      const lux = await api('/api/lux-dist', { room: dev.lux_room, period, scope: 'occupied' });
       if (lux.has_data) {
         luxSec.append(h('div', { class: 'stats' },
           stat('재실 중 가장 많은 구간', lux.bins[lux.mode_bin] + ' lx', fmt(lux.totals_hours[lux.mode_bin] / lux.total_hours * 100) + '%'),

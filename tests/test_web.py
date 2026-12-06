@@ -172,7 +172,7 @@ class ServerTests(TempDirMixin, unittest.TestCase):
     def test_input_validation(self):
         cookie = {"Cookie": self.login()}
         for path in ("/api/series?period=forever", "/api/series?metric=../../etc",
-                     "/api/lux-dist?device=%27%20OR%201=1--", "/api/lux-dist?device=unknown-id",
+                     "/api/lux-dist?room=%27%20OR%201=1--", "/api/lux-dist?room=unknown-room",
                      "/api/lux-dist?scope=x", "/api/plugs?period=1"):
             self.assertEqual(self.req("GET", path, headers=cookie)[0], 400, path)
         self.assertEqual(self.req("GET", "/api/nope", headers=cookie)[0], 404)
