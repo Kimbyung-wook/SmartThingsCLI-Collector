@@ -112,8 +112,32 @@ sudo du -sh /var/lib/stcollector /var/lib/stcollector/cli/.local/state
 | `stcollector sysmon` | RPi 상태 모니터. systemd 서비스용 |
 | `stcollector netmon` | 공유기 인터넷 사용량 기록. systemd 서비스용 |
 | `stcollector intervals` | 센서별 보고 간격 리포트 |
+| `stcollector rooms list \| move \| remove` | 기기 방 이력 보기·지난 이동 넣기·잘못 넣은 행 지우기 ([기기 방 이력](#기기-방-이력)) |
 | `stcollector hash-password` | 대시보드 비밀번호 해시 생성 |
 | `stcollector auth` | OAuth 방식 승인. CLI 방식에서는 안내문만 출력 |
+
+### 기기 방 이력
+
+- 기기의 방을 SmartThings에서 바꾸면 다음 기기 목록 갱신(하루 1회, 또는 상태 탭 **기기 목록 새로고침**) 때 그 시각부터 새 방으로 기록됨. 그 전 데이터는 이전 방에 남음
+- 실제로 옮긴 시각이 갱신보다 이르거나, 방 이력이 생기기 전(이 기능 배포 전)의 이동은 사람이 넣음
+- 기기 이름과 방 이름이 화면에 나오므로 RPi에서만 실행. 시각은 KST `YYYY-MM-DD HH:MM`
+
+```bash
+stcollector rooms list                      # 기기별 방 이력과 DB가 아는 방 ID
+stcollector rooms list <기기> --smartthings  # 그 기기만, SmartThings 위치의 방 전체도 (CLI 읽기 1회)
+stcollector rooms move <기기> --from "YYYY-MM-DD HH:MM" --previous-room-id <이전 방 ID>
+stcollector rooms move <기기> --from "YYYY-MM-DD HH:MM" --room-id <옮긴 방 ID>
+stcollector rooms remove <기기> --from "YYYY-MM-DD HH:MM"
+```
+
+- `<기기>`: 기기 ID 또는 대시보드에 보이는 라벨 (같은 라벨이 여럿이면 ID)
+- `move --from T`: T부터 그 방에 있었다고 기록 (`source = manual`)
+  - `--room-id`를 빼면 T 시점에 기록된 방(대개 현재 방)
+  - `--previous-room-id`: T 바로 앞 구간(처음 행 포함)의 방을 이 방으로 고침. "그 전에는 이 방에 있었다"
+  - 지금 다른 기기가 없는 방은 DB가 모르므로, ID는 `list --smartthings`로 찾고 이름은 `move`가 SmartThings에서 1회 읽어 채움
+- `remove --from T`: T에 시작하는 행 하나를 지움. 처음 행(`처음부터`)은 지울 수 없음
+- 같은 명령을 두 번 실행해도 결과는 같음. 앞 행과 방이 같아진 행은 이동이 아니므로 자동으로 지움
+- 대시보드의 방별 화면은 다음 집계(매시 2분) 뒤에 반영
 
 ### 수집 위치
 

@@ -198,7 +198,7 @@ class Collector:
                     "capabilities": caps,
                 }
             )
-        self.db.upsert_devices(devices)
+        self.db.upsert_devices(devices, now_ms=self._now_ms())
         self.devices = devices
         log.info("수집 대상 기기 %d개", len(devices))
         return devices

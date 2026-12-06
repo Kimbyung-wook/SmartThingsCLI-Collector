@@ -14,6 +14,7 @@
 
 ## 미출시
 
+- [수집기] 기기 방 이력 `device_rooms` 추가: 기존 기기는 현재 방으로 처음부터(`initial`), 기기 목록 갱신에서 방이 바뀌면 갱신 시각부터 새 방(`refresh`), 지난 이동은 `stcollector rooms list | move | remove`로 넣음(`manual`). 방 이름만 바뀌면 행 없이 이름만 고침. CLI 호출 증가 없음 — 문서 영향: docs/ARCHITECTURE.md#기기-방-이력-device_rooms, docs/OPERATIONS.md#기기-방-이력 — 반영: ☑
 - [드라이버] Edge 드라이버 표시 이름을 RPi HomeDashboard로 변경 — 문서 영향: 없음 — 반영: ☑
 - [확인] 2026-12-04 RPI 방화벽(ufw) 켬: 22·8080·8443·8081(집 안 대역), 공유기 SSDP 응답 허용. 켜기 전에는 꺼져 있었고 22 규칙도 없었음(사용자 동의) — 문서 영향: docs/OPERATIONS.md#방화벽, docs/ARCHITECTURE.md, README.md, docs/VERIFY_LOG.md — 반영: ☑
 - [확인] 2026-12-04 같은 RPi에 홈캠 서버 설치(사용자 결정, 별도 프로젝트). 수집이 밀리는지 보는 기준 합의 — 문서 영향: docs/OPERATIONS.md#같은-rpi의-홈캠, docs/ARCHITECTURE.md — 반영: ☑

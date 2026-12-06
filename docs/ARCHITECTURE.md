@@ -422,7 +422,8 @@ flowchart LR
 | 테이블 | 역할 | 쓰는 쪽 |
 |---|---|---|
 | `meta` | 키-값 상태. `mode`, `auth_state`, `last_ok_ms`, `last_error`, `last_error_ms`, `location_id`, `history_cursor:<위치>`, `rollup_closed_until_ms`, `rollup_finished_ms`, `rollup_retention_ms`, `schema_version` | 수집, 집계 |
-| `devices` | 기기, 방, 위치, capability 목록 | 수집 |
+| `devices` | 기기, 현재 방, 위치, capability 목록 | 수집 |
+| `device_rooms` | 기기 방 이력. 한 행은 `from_ms`부터 같은 기기의 다음 행 `from_ms` 전까지. 아래 [기기 방 이력](#기기-방-이력-device_rooms) | 수집, `stcollector rooms` |
 | `readings` | 원본 측정값. 기본 키는 (기기, 컴포넌트, capability, 속성, 보고 시각) | 수집 (삭제는 집계) |
 | `cursors` | 기기별 마지막 수신 시각 | 수집 |
 | `rollup_dirty` | 새 측정값이 들어온 시간대. 트리거가 채움 | 트리거, 집계 |
@@ -432,6 +433,18 @@ flowchart LR
 | `lux_hist_hour` | 조도 구간별 체류 시간(초) | 집계 |
 | `occupancy_hour` | 재실 시간과 재실 여부를 알고 있던 시간 | 집계 |
 | `lux_occ_hour` | 재실 중 조도 분포 | 집계 |
+
+### 기기 방 이력 (`device_rooms`)
+
+- 목적: SmartThings에서 기기의 방을 바꿔도 지난 데이터는 그때의 방에 남기기. `devices.room_id`·`room_name`은 현재 방
+- 칸: `device_id`, `from_ms`(이 방에 있기 시작한 시각, UTC ms), `room_id`, `room_name`, `source`. 기본 키 (`device_id`, `from_ms`)
+- `source`
+  - `initial`: 처음 본 방. `from_ms = 0`. 표가 생기기 전 DB는 DB를 열 때 현재 방으로 한 행씩 채움 (지금까지의 데이터는 현재 방으로 봄)
+  - `refresh`: 기기 목록 갱신(`Database.upsert_devices`, 하루 1회와 대시보드 새로고침 버튼)에서 `room_id`가 그 기기 최신 행과 다르면 `from_ms = 갱신 시각`으로 추가. 실제 이동은 그 전 갱신과 이번 갱신 사이 어느 때일 수 있음. 이미 읽는 기기·방 목록으로 비교하므로 CLI 호출은 늘지 않음
+  - `manual`: `stcollector rooms move`로 사람이 넣은 이동 ([OPERATIONS: 기기 방 이력](OPERATIONS.md#기기-방-이력))
+- 방 이름만 바뀐 경우(`room_id` 같음): 새 행 없이 그 `room_id`의 모든 행 이름을 새 이름으로 고침 (방 하나에 이름 하나)
+- 정리: 사람이 고친 뒤 앞 행과 `room_id`가 같은 행(처음 행 제외)은 이동이 아니므로 지움
+- 읽는 쪽: 방 단위 화면과 집계의 기간 나누기 (대시보드 쪽)
 
 ## 서비스와 타이머
 

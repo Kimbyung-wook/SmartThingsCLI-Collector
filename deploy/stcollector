@@ -1,6 +1,6 @@
 #!/bin/sh
 # stcollector CLI 래퍼. 항상 stcollector 계정으로 실행해서 토큰·DB 파일 소유자를 유지한다.
-#   stcollector auth | check | intervals [--days N]
+#   stcollector auth | check | intervals [--days N] | rooms list|move|remove
 set -eu
 if [ "$(id -un)" != "stcollector" ]; then
     exec sudo -u stcollector -- "$0" "$@"

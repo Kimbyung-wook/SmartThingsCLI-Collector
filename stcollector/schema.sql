@@ -17,6 +17,19 @@ CREATE TABLE IF NOT EXISTS devices (
     updated_at_ms     INTEGER NOT NULL
 );
 
+-- 기기가 어느 방에 있었는지의 이력. 한 행은 from_ms 부터 같은 기기의 다음 행 from_ms 전까지.
+-- devices.room_id/room_name 은 현재 방이고, 지난 데이터의 방은 이 표로 정한다.
+-- source: 'initial'(처음 본 방, from_ms=0) | 'refresh'(기기 목록 갱신에서 방이 바뀐 것을 발견)
+--         | 'manual'(stcollector rooms move 로 사람이 넣음)
+CREATE TABLE IF NOT EXISTS device_rooms (
+    device_id  TEXT    NOT NULL,
+    from_ms    INTEGER NOT NULL,   -- 이 방에 있기 시작한 시각(UTC epoch ms). 끝은 같은 기기의 다음 행 from_ms
+    room_id    TEXT,
+    room_name  TEXT,
+    source     TEXT    NOT NULL,   -- 'initial' | 'refresh' | 'manual'
+    PRIMARY KEY (device_id, from_ms)
+) WITHOUT ROWID;
+
 -- 원본 측정값. (기기, 컴포넌트, capability, 속성, 보고 시각)이 같으면 한 번만 저장한다.
 CREATE TABLE IF NOT EXISTS readings (
     device_id   TEXT    NOT NULL,

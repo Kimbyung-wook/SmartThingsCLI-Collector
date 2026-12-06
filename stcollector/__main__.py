@@ -1,4 +1,4 @@
-"""CLI: python -m stcollector --config <path> {auth,check,run,intervals,rollup,web,sysmon,netmon,hash-password}"""
+"""CLI: python -m stcollector --config <path> {auth,check,run,intervals,rollup,rooms,web,sysmon,netmon,hash-password}"""
 
 from __future__ import annotations
 
@@ -189,6 +189,61 @@ def cmd_rollup(cfg, args) -> int:
     return 0
 
 
+def cmd_rooms(cfg, args) -> int:
+    """기기 방 이력 보기·고치기. 기기 이름이 화면에 나오므로 RPi에서만 실행한다.
+
+    SmartThings 를 읽는 것은 `list --smartthings` 와, `move` 에서 DB 가 모르는 방 ID 의 이름을 찾을 때뿐이다
+    (`locations:rooms` 1회).
+    """
+    from . import rooms as R
+
+    db = Database(cfg.db_path)
+    try:
+        location = cfg.location_id or db.get_meta("location_id")
+
+        def smartthings_rooms() -> dict[str, str | None]:
+            if not location:
+                raise R.RoomsError("위치 ID를 모릅니다 (설정 location_id 또는 수집기를 한 번 실행)")
+            _, client = _build(cfg)
+            return {r.get("roomId"): r.get("name") for r in client.rooms(location) if r.get("roomId")}
+
+        def room_of(room_id: str | None) -> tuple[str, str | None] | None:
+            if room_id is None:
+                return None
+            known = R.known_rooms(db)
+            if room_id in known:
+                return room_id, known[room_id]
+            found = smartthings_rooms()
+            if room_id not in found:
+                raise R.RoomsError(f"이 위치에 그런 방 ID가 없습니다: {room_id} (stcollector rooms list --smartthings)")
+            return room_id, found[room_id]
+
+        try:
+            if args.rooms_command == "list":
+                device = R.resolve_device(db, args.device) if args.device else None
+                print(R.format_history(db, device))
+                print()
+                print(R.format_rooms(R.known_rooms(db), "DB가 아는 방"))
+                if args.smartthings:
+                    print(R.format_rooms(smartthings_rooms(), "SmartThings 위치의 방 전체"))
+                return 0
+            device = R.resolve_device(db, args.device)
+            from_ms = R.parse_kst(getattr(args, "from"))
+            if args.rooms_command == "move":
+                R.move(db, device, from_ms, int(time.time() * 1000),
+                       room=room_of(args.room_id), previous=room_of(args.previous_room_id))
+            else:
+                R.remove(db, device, from_ms)
+            print(R.format_history(db, device))
+            print("\n대시보드의 방별 화면은 다음 집계(매시 2분) 뒤에 반영됩니다.")
+            return 0
+        except R.RoomsError as e:
+            print(f"오류: {e}", file=sys.stderr)
+            return 1
+    finally:
+        db.close()
+
+
 def cmd_web(cfg, args) -> int:
     from .settings import load_netmon_settings, load_sysmon_settings, load_web_settings
     from .web.server import serve
@@ -251,6 +306,20 @@ def main(argv: list[str] | None = None) -> int:
     p_int.add_argument("--days", type=int, default=7)
     p_rollup = sub.add_parser("rollup", help="시간·일·주 집계 (systemd timer용)")
     p_rollup.add_argument("--full", action="store_true", help="원본 전체에서 다시 계산")
+    p_rooms = sub.add_parser("rooms", help="기기 방 이력 보기·고치기 (RPi에서만)")
+    rooms_sub = p_rooms.add_subparsers(dest="rooms_command", required=True)
+    p_rl = rooms_sub.add_parser("list", help="기기별 방 이력과 방 ID 목록")
+    p_rl.add_argument("device", nargs="?", help="기기 ID 또는 라벨 (없으면 전체)")
+    p_rl.add_argument("--smartthings", action="store_true",
+                      help="SmartThings 위치의 방 전체도 보기 (CLI 읽기 1회)")
+    p_rm = rooms_sub.add_parser("move", help="지난 방 이동 넣기 (source='manual')")
+    p_rm.add_argument("device", help="기기 ID 또는 라벨")
+    p_rm.add_argument("--from", required=True, metavar="'YYYY-MM-DD HH:MM'", help="옮긴 시각 (KST)")
+    p_rm.add_argument("--room-id", help="옮긴 뒤의 방 ID (없으면 그 시각에 기록된 방, 대개 현재 방)")
+    p_rm.add_argument("--previous-room-id", help="옮기기 전의 방 ID (그 앞 구간의 방을 이 방으로 고침)")
+    p_rd = rooms_sub.add_parser("remove", help="잘못 넣은 이동 한 행 지우기")
+    p_rd.add_argument("device", help="기기 ID 또는 라벨")
+    p_rd.add_argument("--from", required=True, metavar="'YYYY-MM-DD HH:MM'", help="지울 행의 시작 시각 (KST)")
     sub.add_parser("web", help="대시보드 웹서버 실행 (systemd 서비스용)")
     sub.add_parser("sysmon", help="RPi 상태 모니터 실행 (systemd 서비스용)")
     sub.add_parser("netmon", help="공유기 인터넷 송수신량 모니터 실행 (systemd 서비스용, UPnP 읽기만)")
@@ -269,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
 
     handler = {
         "auth": cmd_auth, "check": cmd_check, "run": cmd_run, "intervals": cmd_intervals,
-        "rollup": cmd_rollup, "web": cmd_web, "sysmon": cmd_sysmon, "netmon": cmd_netmon, "hash-password": cmd_hash_password,
+        "rollup": cmd_rollup, "rooms": cmd_rooms, "web": cmd_web, "sysmon": cmd_sysmon, "netmon": cmd_netmon, "hash-password": cmd_hash_password,
     }[args.command]
     try:
         return handler(cfg, args)
