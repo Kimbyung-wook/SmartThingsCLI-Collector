@@ -34,7 +34,7 @@
 - 수집 방식: `backend = "cli"`. OAuth는 유료 Developer Plan이 필요해 선택지로만 유지
 - CLI 실행 파일: `/opt/stcollector-cli/smartthings`
 - CLI 자격증명: `/var/lib/stcollector/cli/.local/share/@smartthings/cli/credentials.json` (서비스 계정 소유)
-- 전원 운영: QC5V + 15cm 케이블, 900MHz, 1코어
+- 전원 운영: 5V 2.4A 어댑터, 1200MHz(2026-12-04부터), 1코어
 - RPi에서 확인됨: 서비스 샌드박스 안 CLI 동작(기기 25개, 수집 방식 `history`), 설치·이전 스크립트 실행, PC에서 `http://<RPi IP>:8080` 응답, 앱 기록 줄이기(R1) 재측정(하루 약 1,700건에서 253건), CLI 토큰 자동 갱신 동작 확인(간접: 로그와 연속 수집). 액세스 토큰 만료(2026-11-11 00:06 KST) 뒤에도 2026-11-22까지 5분마다 측정값 저장, 2026-11-11 이후 수집 로그에 인증 오류 없음, RPi 재로그인 없음, 장시간 전압 `vcgencmd get_throttled` = `0x0` (900MHz, 1코어로 약 11.5일 운영, 부팅 뒤 전압 부족 기록 없음. 점검 순간 CPU 온도 56.9°C, 클럭 900MHz), 디스크: 루트 29G 중 3.3G 사용(12%)
 - 아직 미확인: 리프레시 토큰 유효기간, 앱의 수집 이상 열림 알림, 실제 데이터로 본 대시보드와 첫 집계, 만료 시 재인증 출력, 스마트폰 로그인, DB 전체 건수. 전체 목록은 [OPERATIONS: RPi 미확인 항목](OPERATIONS.md#rpi-미확인-항목)
 - 진행 단계 기준: [PLAN §11](../PLAN.md#11-단계별-진행)

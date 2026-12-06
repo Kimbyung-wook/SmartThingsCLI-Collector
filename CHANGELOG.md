@@ -18,6 +18,8 @@
 - [확인] 2026-12-04 RPI 방화벽(ufw) 켬: 22·8080·8443·8081(집 안 대역), 공유기 SSDP 응답 허용. 켜기 전에는 꺼져 있었고 22 규칙도 없었음(사용자 동의) — 문서 영향: docs/OPERATIONS.md#방화벽, docs/ARCHITECTURE.md, README.md, docs/VERIFY_LOG.md — 반영: ☑
 - [확인] 2026-12-04 같은 RPi에 홈캠 서버 설치(사용자 결정, 별도 프로젝트). 수집이 밀리는지 보는 기준 합의 — 문서 영향: docs/OPERATIONS.md#같은-rpi의-홈캠, docs/ARCHITECTURE.md — 반영: ☑
 - [확인] 2026-12-04 RPI 0.2.0.r11 배포 뒤 배터리 상태 조회 15대 중 15대 응답, 15건 저장 — 문서 영향: docs/VERIFY_LOG.md — 반영: ☑
+- [확인] 2026-12-06 RPI 1200MHz(1코어, 5V 2.4A) 운영 확정: 2026-12-04 23:09부터 약 36시간 전압 부족 0회, 수집 공백 없음(사용자 지시로 900→1200) — 문서 영향: docs/POWER_TEST.md, docs/OPERATIONS.md#전압, README.md, docs/README.md, PLAN.md, docs/VERIFY_LOG.md — 반영: ☑
+- [확인] 2026-12-05 1400MHz(1코어) 시험은 1200MHz 운영 확정 뒤 후속 항목으로 진행(사용자 결정, 홈캠 PM 경유). 온도 소프트 제한 재발 여부 함께 확인 — 문서 영향: PLAN.md, docs/POWER_TEST.md — 반영: ☑
 
 ## 버전 규칙
 

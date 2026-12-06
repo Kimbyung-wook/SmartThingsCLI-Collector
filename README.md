@@ -84,18 +84,18 @@
    - 확인: `sudo ufw status`가 `Status: active`이고 22 규칙이 보여야 함. 운영 RPi는 이 명령이 중간에 멈춰 2026-12-04까지 방화벽이 꺼져 있었음
 
 6. microSD 쓰기를 줄이기 위한 로그 용량 제한: `/etc/systemd/journald.conf` 의 `[Journal]` 섹션에 `SystemMaxUse=64M` 추가 후 `sudo systemctl restart systemd-journald` 실행
-7. 운영 설정(BT·Wi-Fi 끔, 900MHz, 1코어) 적용 후 재부팅
+7. 운영 설정(BT·Wi-Fi 끔, 1200MHz, 1코어) 적용 후 재부팅
 
    | 항목 | 파일 | 설정 |
    |---|---|---|
    | Bluetooth 끔 | `/boot/firmware/config.txt` | `dtoverlay=disable-bt` |
    | Wi-Fi 끔 | `/boot/firmware/config.txt` | `dtoverlay=disable-wifi` |
-   | 클럭 제한 | `/boot/firmware/config.txt` | `arm_freq=900` |
+   | 클럭 제한 | `/boot/firmware/config.txt` | `arm_freq=1200` |
    | 1코어 | `/boot/firmware/cmdline.txt` (한 줄 유지) | `maxcpus=1` |
 
    - 설정 이유와 되돌리는 방법: [전원 시험 결과](docs/POWER_TEST.md)
-   - 현재 운영 전원: QC5V + 15cm 케이블
-   - 시험 범위: DZ5V3A, QC5V(25cm 케이블), QC5V(15cm 케이블)로 각각 약 12분. 다른 어댑터나 케이블에는 그대로 적용 불가
+   - 현재 운영 전원: 5V 2.4A 어댑터. 1200MHz는 이 어댑터로 시험한 값이고, 전에 쓰던 어댑터들은 900MHz에서만 시험함
+   - 다른 어댑터나 케이블에는 그대로 적용 불가. 처음에는 900MHz로 두고 전원 시험 뒤 올림
    - Wi-Fi를 끄므로 유선 이더넷 필수
    - 재부팅 후 `nproc` 이 `1`: 코어 설정 적용 상태
    - 전압 상태: 지금 쓰는 어댑터로 운영 중에 `vcgencmd get_throttled` 실행

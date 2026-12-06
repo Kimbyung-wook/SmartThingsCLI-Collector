@@ -16,10 +16,11 @@
 - 원인: 온도가 아니라 전원 경로(어댑터, 커넥터, 보드)로 판단. 시험 전체의 최고 온도는 53°C
 - 설정으로 낮출 수 있었던 범위: BT·Wi-Fi를 끄고 900MHz로 제한하면 대기와 CPU 1코어에서 전압 부족 0%
 - 한계: 900MHz에서도 CPU 2코어에서는 전압 부족이 다시 나타나 시험 중단
-- 최종 운영 설정: QC5V + 15cm 케이블, BT·Wi-Fi 끔, 900MHz, 1코어(`maxcpus=1`)
+- 최종 운영 설정: 5V 2.4A 어댑터, BT·Wi-Fi 끔, 1200MHz(2026-12-04부터, 그 전 900MHz), 1코어(`maxcpus=1`)
 - 2026-11-22 어댑터 교체: 5V 2.4A 어댑터로 같은 설정의 단계별 부하 시험을 완주, 전압 부족 0회
 - 최종 설정 결과: CPU 1코어와 uSD 쓰기를 동시에 걸어도 DZ5V3A, QC5V(25cm 케이블), QC5V(15cm 케이블) 모두 약 12분 동안 전압 부족 0회
-- 1400MHz 설정 시험: QC5V(15cm 케이블)에서 전압 부족 0회. 단 온도 소프트 제한으로 부하 중 최저 클럭은 1199MHz. 운영 클럭은 900MHz 유지
+- 1400MHz 설정 시험: QC5V(15cm 케이블)에서 전압 부족 0회. 단 온도 소프트 제한으로 부하 중 최저 클럭은 1199MHz. 이 시험 뒤 운영 클럭은 900MHz로 두었다가 2026-12-04 1200MHz로 올림
+- 2026-12-06 1200MHz 운영 확정: 5V 2.4A 어댑터, 1코어로 약 36시간 운영하며 전압 부족 0회, 수집 공백 없음
 
 ```mermaid
 flowchart LR
@@ -194,13 +195,23 @@ flowchart LR
 - 한계: L4 후반은 온도 제한으로 1199MHz. 1코어(`maxcpus=1`) 조건의 결과이며 2코어 이상은 시험하지 않음
 - 시험 뒤 2026-12-01 23:00 `arm_freq=900`으로 복구하고 시험용 `temp_soft_limit` 줄 삭제. 재부팅 후 `get_throttled` 값 `0x0`, 서비스 정상. 운영 클럭은 900MHz 유지
 
+### 5V 2.4A 어댑터, 1200MHz 운영 (2026-12-04~)
+
+- 2026-12-04 23:09 `arm_freq=1200`으로 바꾸고 재부팅(사용자 지시). 같은 RPi에 올린 홈캠 서버의 CPU 여유 확보 목적. 1코어, BT·Wi-Fi 끔은 그대로
+- 근거: 같은 어댑터의 1200MHz 단계별 부하 시험(위 절) 전압 부족 0회
+- 홈캠 부하 시험(고화질 2명, 2026-12-04 23:42~00:00) 중: 전압 부족 0회, 수집 5분 간격 유지, available 최저 577MB, 온도 60~63°C
+- 운영 약 36시간(2026-12-06 10:58 점검): `get_throttled` 값 `0x0`, 커널 전압 부족 이벤트 0건, 수집 저장 430회에 최대 간격 324초, 수집기·웹·상태 기록·인터넷 사용량 경고 0건
+- 온도: 한가할 때 57~63°C로 900MHz 때보다 높음. 60°C를 넘어도 소프트 제한 비트는 켜지지 않았고 클럭은 1200MHz 유지(관찰)
+- 판단: 1200MHz를 운영 클럭으로 확정. 1400MHz는 후속 시험 항목(온도 소프트 제한 재발 여부 확인 필요)
+- 클럭 전환: RPi `bash ~/clock_set.sh <900|1200|1400> [70]` (재부팅 포함). 코어 수 전환: `bash ~/cores_set.sh <1|2|4>` (준비만 함, 2코어 이상은 이 어댑터로 시험 전)
+
 ## 4. 현재 설정과 되돌리는 방법
 
 | 항목 | 위치 | 설정 | 되돌리는 방법 | 백업 |
 |---|---|---|---|---|
 | Bluetooth 끔 | `/boot/firmware/config.txt` | `dtoverlay=disable-bt` | 줄 삭제 | `config.txt.bak-radio` |
 | Wi-Fi 끔 | `/boot/firmware/config.txt` | `dtoverlay=disable-wifi` | 줄 삭제 | `config.txt.bak-radio` |
-| 클럭 제한 | `/boot/firmware/config.txt` | `arm_freq=900` | 줄 삭제 | `config.txt.bak-clock` |
+| 클럭 제한 | `/boot/firmware/config.txt` | `arm_freq=1200` (2026-12-04부터) | 900MHz로: `bash ~/clock_set.sh 900`. 줄 삭제는 기본 1400MHz | `config.txt.bak-clock`, `config.txt.bak-clocktest` |
 | 1코어 | `/boot/firmware/cmdline.txt` | `maxcpus=1` | 옵션 삭제 (파일은 한 줄 유지) | `cmdline.txt.bak-singlecore` |
 
 - 변경 후 재부팅 필요
