@@ -11,3 +11,6 @@ __pycache__/
 
 # Archify 다이어그램 산출물 (로컬 전용)
 .archify/
+
+# graphify 코드 그래프 산출물 (로컬 전용)
+graphify-out/
