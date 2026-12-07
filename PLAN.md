@@ -269,7 +269,7 @@ flowchart TB
 
 ### 9.1 RPi 기본 보안 설정
 
-- SSH: 키 인증만 허용, 비밀번호 로그인 끔, 기본 계정 미사용
+- SSH: 키 인증만 허용, 비밀번호 로그인 끔, 기본 계정 미사용, root 로그인 끔(2026-12-06, `/etc/ssh/sshd_config.d/00-no-root-login.conf`)
 - 방화벽(`ufw`): 집 안 네트워크 대역에서 SSH와 대시보드 포트만 허용, 나머지 모두 차단
 - 보안 업데이트: 자동 적용(`unattended-upgrades`)
 - 서비스: 전용 계정 `stcollector`(로그인 불가)로 실행, systemd 보안 옵션(`ProtectSystem`, `NoNewPrivileges` 등) 적용

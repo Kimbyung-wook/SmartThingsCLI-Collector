@@ -234,6 +234,7 @@ sudo ufw status verbose
 
 - 2026-12-04 사용자 결정으로 홈캠 서버(별도 프로젝트 `iot_smartphone`)를 같은 RPi에 설치
 - 홈캠이 쓰는 것: 계정 `homecam`, `/opt/homecam`, `/etc/homecam`, `homecam.service`(메모리 상한 96M), 포트 8443·8081
+- 2026-12-06 21:48 홈캠 쪽에서 SSH root 로그인을 끔(사용자 결정). `/etc/ssh/sshd_config.d/00-no-root-login.conf`의 `PermitRootLogin no`. 이 프로젝트는 `homesensor` 키 로그인과 sudo만 써서 영향 없음
 - 홈캠 로그는 별도 네임스페이스(메모리 16MB). 전역 `journald.conf.d/size.conf`는 이 프로젝트 것 그대로
 
 ```bash
