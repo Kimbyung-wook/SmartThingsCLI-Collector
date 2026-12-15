@@ -219,20 +219,21 @@ sudo -u stcollector cat /run/stcollector-netmon/current.json
 |---|---|---|
 | 22/tcp | 집 안 대역 | SSH |
 | 8080/tcp | 집 안 대역 | 대시보드, 허브의 `/hub/status` |
-| 8443/tcp | 집 안 대역 | 홈캠 웹 (HTTPS) |
-| 8081/tcp | 집 안 대역 | 홈캠 허브용 |
+| 8090/tcp | 집 안 대역 | 에브리봇 지도 이미지 서버 (2026-12-15 추가) |
 | 출발 포트 1900/udp | 공유기 | 인터넷 사용량의 SSDP 응답 |
 
 ```bash
 sudo ufw status verbose
 ```
 
+- 홈캠 규칙(8443·8081 등)은 홈캠을 쉬게 하면서 2026-12-15에 지움. 다시 켤 때 다시 추가
 - 규칙 변경은 이 프로젝트가 맡음 (홈캠 쪽은 규칙을 바꾸지 않기로 함). `ufw reset`, `disable`, 기본 정책 변경 금지
 - 커널 로그의 `UFW BLOCK` 중 공유기의 IGMP 질의(`PROTO=2`)는 정상
 
 ### 같은 RPi의 홈캠
 
 - 2026-12-04 사용자 결정으로 홈캠 서버(별도 프로젝트 `iot_smartphone`)를 같은 RPi에 설치
+- **2026-12-15부터 쉬는 중**(사용자 결정, 홈캠 쪽에서 적용): `homecam.service` 멈춤·자동 시작 끔, ufw 규칙 지움. 설치본과 설정은 남아 있음. 아래는 켜져 있을 때 기준
 - 홈캠이 쓰는 것: 계정 `homecam`, `/opt/homecam`, `/etc/homecam`, `homecam.service`(메모리 상한 96M), 포트 8443·8081
 - 2026-12-06 21:48 홈캠 쪽에서 SSH root 로그인을 끔(사용자 결정). `/etc/ssh/sshd_config.d/00-no-root-login.conf`의 `PermitRootLogin no`. 이 프로젝트는 `homesensor` 키 로그인과 sudo만 써서 영향 없음
 - 홈캠 로그는 별도 네임스페이스(메모리 16MB). 전역 `journald.conf.d/size.conf`는 이 프로젝트 것 그대로
@@ -247,6 +248,18 @@ journalctl --namespace=homecam -n 50 --no-pager
   - 전압 부족 1회 이상 (`vcgencmd get_throttled`, 상태 탭 이벤트)
   - `free -m`의 available 150MB 미만
 - 코어 수·클럭을 올리는 결정, 부팅 설정 변경, 전원 시험은 이 프로젝트가 맡음. 절차와 근거: [POWER_TEST](POWER_TEST.md)
+
+### 같은 RPi의 에브리봇 이미지 서버
+
+- 2026-12-15 사용자 동의로 설치(별도 프로젝트 `everybot_with_smartthings`). SmartThings 앱에 보일 로봇청소기 지도 PNG를 줌
+- 쓰는 것: 계정 `homesensor`, `~/everybot`, `everybot-image-server.service`(부팅 시 자동 시작), 포트 8090, apt 패키지 `python3-pil`·`fonts-dejavu-core`·`fonts-noto-cjk`
+- 주소: `http://<RPi IP>:8090/map.png`, 상태는 `/status`. 로그인 없음, 읽기 전용. 지도 파일이 없으면 시각이 찍힌 시험 그림을 줌
+- 로봇과 통신하는 `p2p_map`은 파일만 있고 실행하지 않음. 키 파일도 없음. 실행하려면 사용자 동의를 따로 받음
+
+```bash
+journalctl -u everybot-image-server -n 50 --no-pager
+sudo systemctl disable --now everybot-image-server   # 끄기
+```
 
 ### 설정 바꾸기
 

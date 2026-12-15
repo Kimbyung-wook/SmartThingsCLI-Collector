@@ -23,6 +23,8 @@
 - [확인] 2026-12-06 RPI 0.2.0.r12 배포(11:43): 수집 정상, 기기마다 방 이력 initial 행 생성, 13:01 대시보드 기기 목록 새로고침 처리 — 문서 영향: docs/VERIFY_LOG.md — 반영: ☑
 - [확인] 2026-12-06 욕실 온습도계 지난 이동: 2026-11-24 22:00 거실→욕실(데이터로 추정, 사용자 확인. 처음엔 베란다로 넣었다가 온도 25~28°C 실내 값이라 거실로 정정). `rooms move`로 manual 기록 — 문서 영향: docs/VERIFY_LOG.md — 반영: ☑
 - [확인] 2026-12-06 RPI SSH root 로그인 끔(사용자 결정, 홈캠 쪽에서 적용). `homesensor` 키 로그인·sudo는 그대로 — 문서 영향: PLAN.md, docs/OPERATIONS.md#같은-rpi의-홈캠, docs/VERIFY_LOG.md — 반영: ☑
+- [확인] 2026-12-15 같은 RPi에 에브리봇 지도 이미지 서버 설치(사용자 동의, 별도 프로젝트): 8090/tcp 집 안 대역 허용, `everybot-image-server` 자동 시작 — 문서 영향: docs/OPERATIONS.md#같은-rpi의-에브리봇-이미지-서버, docs/ARCHITECTURE.md, PLAN.md, docs/VERIFY_LOG.md — 반영: ☑
+- [확인] 2026-12-15 홈캠 쉼(사용자 결정, 홈캠 쪽에서 적용): `homecam.service` 끔, ufw 홈캠 규칙 지움 — 문서 영향: docs/OPERATIONS.md#방화벽, docs/ARCHITECTURE.md — 반영: ☑
 
 ## 버전 규칙
 
