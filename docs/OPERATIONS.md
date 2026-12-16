@@ -253,7 +253,11 @@ journalctl --namespace=homecam -n 50 --no-pager
 
 - 2026-12-15 사용자 동의로 설치(별도 프로젝트 `everybot_with_smartthings`). SmartThings 앱에 보일 로봇청소기 지도 PNG를 줌
 - 쓰는 것: 계정 `homesensor`, `~/everybot`, `everybot-image-server.service`(부팅 시 자동 시작), 포트 8090, apt 패키지 `python3-pil`·`fonts-dejavu-core`·`fonts-noto-cjk`
-- 주소: `http://<RPi IP>:8090/map.png`, 상태는 `/status`. 로그인 없음, 읽기 전용. 지도 파일이 없으면 시각이 찍힌 시험 그림을 줌
+- 주소: `http://<RPi IP>:8090/map.png`, 상태는 `/status`. 로그인 없음, 읽기 전용
+- 2026-12-15 22:25부터 방 지도 그림 17장(`~/everybot/tools/room_map/out`)을 `?view=이름`으로 골라 줌. 이름이 틀리면 `idle.png`, 그것도 없으면 시각이 찍힌 시험 그림
+- 방 지도는 실제 집 평면도라 이 저장소, 백업, 보고서에 넣지 않음(폴더 700, 파일 600). 집 안 네트워크의 기기는 누구나 볼 수 있음
+- 이전 코드와 유닛: `~/everybot/backup-20261215-roommap` (`installed.service`가 설치돼 있던 유닛)
+- 2026-12-15 23:22에 그림 17장을 세로형(1080x1560)으로 교체(사용자 요청, 에브리봇 PM 경유). 이전 가로형: `~/everybot/backup-20261215-roommap-wide`
 - 로봇과 통신하는 `p2p_map`은 파일만 있고 실행하지 않음. 키 파일도 없음. 실행하려면 사용자 동의를 따로 받음
 
 ```bash

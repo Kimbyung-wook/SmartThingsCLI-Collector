@@ -21,6 +21,8 @@
 | 2026-12-06 | RPI | - | 방 이동 1건(manual)의 대시보드 방별 나눔: 대시보드 API 코드로 시간·일 칸 계산 | 통과 | 이동 기기 값이 11-24 21시 칸까지 이전 방, 22시 칸부터 욕실. 1개월 일 칸도 11-24 경계로 나뉨. refresh(자동) 기록은 미확인 |
 | 2026-12-07 | RPI | - | SSH root 로그인 끔 설정 | 통과 | `/etc/ssh/sshd_config.d/00-no-root-login.conf`(12-06 21:48)에 `PermitRootLogin no`, `homesensor` 키 로그인 정상. 홈캠 쪽 적용, 수집기 PM이 읽기 전용 확인. 실행 중 sshd 값(`sshd -T`)은 sudo가 필요해 안 봄 |
 | 2026-12-15 | RPI | - | 에브리봇 이미지 서버(8090) 설치 뒤 응답, 수집·전압 영향 | 통과 | PC에서 `/map.png` 200 image/png(시험 그림), `/status` 200. `p2p_map` 오프라인 시험 20개 통과. 수집 서비스 4개 동작, 19:41 저장, get_throttled 0x0, available 654MB. 휴대폰·SmartThings 앱 표시는 미확인 |
+| 2026-12-15 | RPI | - | 에브리봇 이미지 서버의 시험 그림을 휴대폰 브라우저와 SmartThings 앱에서 봄 | 통과 | 사용자 확인(에브리봇 PM 경유). 서버 로그에 휴대폰의 집 안 IP로 직접 접속, 공인 IP 0건. 집 밖에서는 확인 안 함 |
+| 2026-12-15 | RPI | - | 에브리봇 이미지 서버 방 지도 교체 뒤 응답, 다른 서비스 영향 | 통과 | 22:25 재시작, `/status` room_maps_complete true, `view=rooms_2` 원본과 같음, 틀린 이름은 idle.png. 수집 서비스 4개 재시작 없음, get_throttled 0x0. 앱에서 방 지도 표시는 미확인 |
 
 ## 이력
 
